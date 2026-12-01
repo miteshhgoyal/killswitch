@@ -3,7 +3,9 @@ import { KS, type LinkId, type Mode, type RunOptions } from "./config";
 import type { Doc, KsContext } from "./context";
 import { getFilter } from "./filters";
 import { bsonSize, idKey } from "./hash";
-import { resolveScopes, scan, type LinkScope } from "./scope";
+import { memberPhoneSet, resolveScopes, type LinkScope } from "./scope";
+
+export { memberPhoneSet };
 
 export type LinkDryRun = {
   linkId: LinkId;
@@ -18,6 +20,7 @@ export type LinkDryRun = {
   shared: number;
   children: { collection: string; role: string; count: number; bytes: number; action: string }[];
   calls: number;
+  memberSharedKept: number;
   targetPhonesAlsoMembers: number;
   oldCrmCallsKept: number;
   backupBytes: number;
@@ -29,7 +32,7 @@ export type DryRun = {
   mode: Mode;
   options: RunOptions;
   links: LinkDryRun[];
-  totals: { toAct: number; humanTouched: number; skipped: number; children: number; calls: number; backupBytes: number };
+  totals: { toAct: number; humanTouched: number; skipped: number; children: number; calls: number; memberSharedKept: number; backupBytes: number };
   backupEstimateBytes: number;
   freeSpace: { checked: boolean; freeBytes: number | null; requiredBytes: number; ok: boolean; message: string };
   fingerprint: string;
@@ -38,19 +41,8 @@ export type DryRun = {
 function childAction(mode: Mode, role: string, options: RunOptions): string {
   if (mode === "UNLINK_ONLY") return "keep";
   if (mode === "UNLINK_MASK") return "hide";
-  if (role === "calls") return options.callsPolicy === "DELETE_WITH_LEADS" ? "backup+delete" : "keep hidden";
+  if (role === "calls" && (options.callsPolicy as string) === "KEEP_HIDDEN") return "keep hidden";
   return "backup+delete";
-}
-
-export async function memberPhoneSet(ctx: KsContext): Promise<Set<string>> {
-  const set = new Set<string>();
-  for await (const batch of scan(ctx, "crm", "members", {}, { projection: { phone: 1 } })) {
-    for (const m of batch) {
-      const d = String(m.phone ?? "").replace(/\D/g, "");
-      if (d.length >= 10) set.add(d.slice(-10));
-    }
-  }
-  return set;
 }
 
 async function checkpointBytes(ctx: KsContext, linkId: LinkId): Promise<number> {
@@ -88,7 +80,7 @@ export function summarize(mode: Mode, options: RunOptions, scope: LinkScope, mem
   if (mode === "UNLINK_BACKUP_DELETE") {
     backupBytes = scope.primaryBytes + cpBytes;
     for (const c of scope.children) {
-      if (c.role === "owned" || options.callsPolicy === "DELETE_WITH_LEADS") backupBytes += c.bytes;
+      if (c.role === "owned" || (options.callsPolicy as string) !== "KEEP_HIDDEN") backupBytes += c.bytes;
     }
   }
   return {
@@ -110,7 +102,8 @@ export function summarize(mode: Mode, options: RunOptions, scope: LinkScope, mem
       action: childAction(mode, c.role, options),
     })),
     calls,
-    // Leads whose phone is also a member: their calls show on member screens.
+    memberSharedKept: scope.memberSharedCallsKept,
+    // Leads whose phone is also a member: their calls/messages stay untouched.
     targetPhonesAlsoMembers: memberHits,
     oldCrmCallsKept: scope.oldCrmCallsKept,
     backupBytes,
@@ -128,8 +121,8 @@ export function fingerprintOf(scopes: LinkScope[]): string {
 }
 
 export async function computeDryRun(ctx: KsContext, links: LinkId[], mode: Mode, options: RunOptions): Promise<DryRun> {
-  const scopes = await resolveScopes(ctx, links, options);
   const members = await memberPhoneSet(ctx);
+  const scopes = await resolveScopes(ctx, links, options, members);
   const perLink: LinkDryRun[] = [];
   for (const s of scopes) perLink.push(summarize(mode, options, s, members, await checkpointBytes(ctx, s.linkId)));
   const totals = {
@@ -138,6 +131,7 @@ export async function computeDryRun(ctx: KsContext, links: LinkId[], mode: Mode,
     skipped: perLink.reduce((a, l) => a + l.skipped, 0),
     children: perLink.reduce((a, l) => a + l.children.reduce((b, c) => b + c.count, 0), 0),
     calls: perLink.reduce((a, l) => a + l.calls, 0),
+    memberSharedKept: perLink.reduce((a, l) => a + l.memberSharedKept, 0),
     backupBytes: perLink.reduce((a, l) => a + l.backupBytes, 0),
   };
   const requiredBytes = totals.backupBytes * KS.BACKUP_FREE_SPACE_FACTOR;

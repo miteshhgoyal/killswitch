@@ -47,12 +47,14 @@ export const filter: LinkFilter = {
       }),
     },
     { collection: "telegrammessages", role: "calls", filter: (ids) => ({ ...NEVER_TOUCH, lead: { $in: ids } }) },
+    { collection: "telegramidentities", role: "calls", filter: (ids) => ({ ...NEVER_TOUCH, lead: { $in: ids } }) },
     { collection: "telegramroutingaudits", role: "owned", filter: (ids) => ({ ...NEVER_TOUCH, leadId: { $in: ids } }) },
+    { collection: "raw_queries", role: "owned", filter: (ids) => ({ ...NEVER_TOUCH, matchedSource: "extracted", matchedLeadId: { $in: ids } }) },
   ],
   checkpoints: [{ label: "extraction watermark", collection: "settings", filter: { key: "lead_extraction" } }],
   notes: [
     "Old CRM rows (fromOldCrm:true) and seeds are never matched.",
     "Calls on these leads that came from the Old CRM import keep fromOldCrm:true and are never touched.",
-    "telegramidentities / raw_queries pointing at these leads are kept unchanged (0 rows today).",
+    "Calls, Telegram messages, and Telegram identities whose phone belongs to an existing member are never hidden or deleted.",
   ],
 };

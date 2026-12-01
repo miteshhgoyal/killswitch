@@ -43,6 +43,11 @@ export const filter: LinkFilter = {
       filter: (ids) => ({ ...NEVER_TOUCH, leadIds: { $in: ids } }),
       keep: (doc, set) => allIn(doc.leadIds, set, idKey),
     },
+    {
+      collection: "raw_queries",
+      role: "owned",
+      filter: (ids) => ({ ...NEVER_TOUCH, matchedSource: "social", matchedLeadId: { $in: ids } }),
+    },
   ],
   checkpoints: [
     {

@@ -1,13 +1,12 @@
-# Mask coverage (Mode 2 and kept-hidden calls)
+# Mask coverage (Mode 2)
 
-Mode 2 (`UNLINK_MASK`) and `callsPolicy=KEEP_HIDDEN` set a reversible flag on documents:
+Mode 2 (`UNLINK_MASK`) sets a reversible flag on target leads and their non-member-shared children (never on member-shared calls/messages/identities, `fromOldCrm:true`, `isSeed:true`, or skipped rows):
 
 ```js
 ksHidden: { runId: "<kill run id>", at: ISODate(...) }      // hidden by a kill
-ksDetached: { runId: "<kill run id>", at: ISODate(...) }    // human-touched, kept (humanTouchedPolicy=EXCLUDE), informational
 ```
 
-Restore removes the flags (`$unset` where `ksHidden.runId` / `ksDetached.runId` equals the kill run). **The Kill Switch cannot hide anything by itself: the CRM must filter its reads.** Until the CRM ships this, Mode 2 data stays visible (the admin UI banner says so).
+Restore removes the flag (`$unset` where `ksHidden.runId` equals the kill run). **The Kill Switch cannot hide anything by itself: the CRM must filter its reads.** Until the CRM ships this, Mode 2 data stays visible (the admin UI banner says so).
 
 ## 1. Helper (copy as `src/lib/ksVisibility.ts` in the CRM)
 

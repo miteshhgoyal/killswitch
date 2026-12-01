@@ -218,7 +218,8 @@ export async function seedFixtures(ctx: KsContext, now: Date): Promise<Fixture> 
   call(never, "calllogs", { leadSource: "extracted_lead", targetType: "LEAD", lead: never.extracted_leads[0], fromOldCrm: true });
   call(never, "calllogs", { leadSource: "extracted_lead", targetType: "LEAD", lead: ids.f1[1], leadId: ids.f1[1], fromOldCrm: true }); // old-CRM call on an F1 lead
   call(ids, "callsF2", { leadSource: "social_media", targetType: "LEAD", leadId: ids.f2[0], phoneKey: p10(200) });
-  call(ids, "callsF2", { leadSource: "social_ads_lead", targetType: "LEAD", leadId: ids.f2[1], phoneKey: p10(201) });
+  // This call is on an F2 lead whose phone belongs to members[0] -> member-shared: must NEVER be hidden or deleted.
+  call(never, "calllogs", { leadSource: "social_ads_lead", targetType: "LEAD", leadId: ids.f2[1], phoneKey: p10(201) });
   call(ids, "callsF3", { leadSource: "meta_ads_lead", targetType: "LEAD", leadId: ids.f3a[0], phoneKey: p10(400) });
   call(ids, "callsF3", { leadSource: "meta_ads_lead", targetType: "LEAD", leadId: ids.f3a[1], phoneKey: p10(401) });
   call(never, "calllogs", { leadSource: "meta_ads_lead", targetType: "LEAD", leadId: ids.f3a[1], fromOldCrm: true });
@@ -257,12 +258,35 @@ export async function seedFixtures(ctx: KsContext, now: Date): Promise<Fixture> 
   add(ids, "socialAudit", sAudits[0]._id);
   await crm.collection("social_lead_audits").insertMany(sAudits);
 
-  const tg = { _id: oid("ba"), chatId: 1, telegramMessageId: 1, lead: ids.f1[0], direction: "in", sentAt: t(800) };
-  add(ids, "tgMsg", tg._id);
-  await crm.collection("telegrammessages").insertOne(tg);
+  const tgMsgs: Doc[] = [
+    { _id: oid("ba"), chatId: 1, telegramMessageId: 1, lead: ids.f1[0], direction: "in", sentAt: t(800) },
+    // Member-shared Telegram message (phone matches members[0]): never hidden or deleted.
+    { _id: oid("ba"), chatId: 2, telegramMessageId: 2, lead: ids.f1[1], phoneKey: p10(201), direction: "in", sentAt: t(800) },
+  ];
+  add(ids, "tgMsg", tgMsgs[0]._id);
+  add(never, "telegrammessages", tgMsgs[1]._id);
+  await crm.collection("telegrammessages").insertMany(tgMsgs);
+
+  const tgIds: Doc[] = [
+    { _id: oid("bc"), telegramUserId: 1001, chatId: 1001, lead: ids.f1[0], phoneKey: p10(100), status: "LINKED", lastMessageAt: t(800) },
+    // Member-shared Telegram identity (phone matches members[0]): never hidden or deleted.
+    { _id: oid("bc"), telegramUserId: 1002, chatId: 1002, lead: ids.f1[1], phoneKey: p10(201), status: "LINKED", lastMessageAt: t(800) },
+  ];
+  add(ids, "tgIdentity", tgIds[0]._id);
+  add(never, "telegramidentities", tgIds[1]._id);
+  await crm.collection("telegramidentities").insertMany(tgIds);
+
   const tgr = { _id: oid("bb"), telegramUserId: 1, leadId: ids.f1[0], decision: "routed", timestamp: t(800) };
   add(ids, "tgRouting", tgr._id);
   await crm.collection("telegramroutingaudits").insertOne(tgr);
+
+  const rawQueries: Doc[] = [
+    { _id: oid("bd"), phoneKey: p10(100), matchedSource: "extracted", matchedLeadId: ids.f1[0], status: "open", createdAt: t(700) },
+    { _id: oid("bd"), phoneKey: p10(201), matchedSource: "member", matchedLeadId: members[0]._id, status: "open", createdAt: t(700) },
+  ];
+  add(ids, "rawQuery", rawQueries[0]._id);
+  add(never, "raw_queries", rawQueries[1]._id);
+  await crm.collection("raw_queries").insertMany(rawQueries);
 
   /* ── support / checkpoints ── */
   const settings: Doc[] = [
@@ -311,7 +335,9 @@ export const TARGET_COLLECTIONS = [
   "meta_lead_notifications",
   "social_lead_audits",
   "telegrammessages",
+  "telegramidentities",
   "telegramroutingaudits",
+  "raw_queries",
 ];
 
 export const NATIVE_COLLECTIONS = ["members", "payments", "webhookevents", "purchaserecords"];

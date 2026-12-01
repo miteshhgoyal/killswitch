@@ -13,7 +13,7 @@ describe("backup verification gate", () => {
   async function stopAfterBackup(): Promise<string> {
     env = await setup();
     env.faults.arm("after-advance:BACKING_UP");
-    const run = await startKill(env, "UNLINK_BACKUP_DELETE", ["crm.ads_leads_pull"], { callsPolicy: "DELETE_WITH_LEADS", humanTouchedPolicy: "INCLUDE" });
+    const run = await startKill(env, "UNLINK_BACKUP_DELETE", ["crm.ads_leads_pull"]);
     // drain until the armed crash fires (the backup exists, nothing deleted yet)
     for (let i = 0; i < 50 && !env.faults.hits.length; i++) {
       try {

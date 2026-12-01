@@ -80,23 +80,26 @@ export const LINK_LABELS: Record<LinkId, string> = {
 export const MODES = ["UNLINK_ONLY", "UNLINK_MASK", "UNLINK_BACKUP_DELETE"] as const;
 export type Mode = (typeof MODES)[number];
 
-export const CALLS_POLICIES = ["KEEP_HIDDEN", "DELETE_WITH_LEADS"] as const;
+export const FIXED_CALLS_POLICY = "DELETE_WITH_LEADS_EXCEPT_MEMBER_SHARED" as const;
+export const FIXED_HUMAN_TOUCHED_POLICY = "INCLUDE" as const;
+export const FIXED_AUTO_BACKFILL_EXTRACTION = false as const;
+
+export const CALLS_POLICIES = [FIXED_CALLS_POLICY] as const;
 export type CallsPolicy = (typeof CALLS_POLICIES)[number];
 
-export const HUMAN_TOUCHED_POLICIES = ["INCLUDE", "EXCLUDE"] as const;
+export const HUMAN_TOUCHED_POLICIES = [FIXED_HUMAN_TOUCHED_POLICY] as const;
 export type HumanTouchedPolicy = (typeof HUMAN_TOUCHED_POLICIES)[number];
 
 export type RunOptions = {
   callsPolicy: CallsPolicy;
   humanTouchedPolicy: HumanTouchedPolicy;
-  /** Restore only: bulk-extract leads_capture leads missed while paused. Default off. */
-  autoBackfillExtraction?: boolean;
+  autoBackfillExtraction: false;
 };
 
 export const DEFAULT_OPTIONS: RunOptions = {
-  callsPolicy: "KEEP_HIDDEN",
-  humanTouchedPolicy: "EXCLUDE",
-  autoBackfillExtraction: false,
+  callsPolicy: FIXED_CALLS_POLICY,
+  humanTouchedPolicy: FIXED_HUMAN_TOUCHED_POLICY,
+  autoBackfillExtraction: FIXED_AUTO_BACKFILL_EXTRACTION,
 };
 
 export const KILL_STATES = [

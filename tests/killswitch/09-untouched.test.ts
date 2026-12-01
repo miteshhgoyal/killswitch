@@ -21,7 +21,7 @@ describe("never-touch data", () => {
         protectedBefore[coll] = new Map(list.map((id) => [String(id), all[coll].get(String(id))!]));
       }
 
-      const k = await kill(env, mode, ALL_LINKS, { callsPolicy: "DELETE_WITH_LEADS", humanTouchedPolicy: "INCLUDE" });
+      const k = await kill(env, mode, ALL_LINKS);
       assert.equal(k.state, "DONE", k.error ?? "");
       const mid = await snapshotCollections(env.crm, Object.keys(env.fx.neverTouch));
       for (const [coll, m] of Object.entries(protectedBefore)) for (const [id, b] of m) assert.equal(mid[coll].get(id), b, `${coll} ${id} untouched during kill`);

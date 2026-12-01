@@ -1,9 +1,23 @@
 import { randomBytes } from "node:crypto";
-import { BK_COLL, DEFAULT_OPTIONS, KS, KS_COLL, LINK_IDS, MODES, type LinkId, type Mode, type RunOptions, type RunState } from "./config";
+import {
+  BK_COLL,
+  DEFAULT_OPTIONS,
+  FIXED_AUTO_BACKFILL_EXTRACTION,
+  FIXED_CALLS_POLICY,
+  FIXED_HUMAN_TOUCHED_POLICY,
+  KS,
+  KS_COLL,
+  LINK_IDS,
+  MODES,
+  type LinkId,
+  type Mode,
+  type RunOptions,
+  type RunState,
+} from "./config";
 import { KsError, type Doc, type KsContext } from "./context";
 import { audit } from "./audit";
 import { computeDryRun, countDrift } from "./dryrun";
-import { acquireLocks, isLinkId, releaseLock, updateLink } from "./links";
+import { acquireLocks, getLink, isLinkId, releaseLock, updateLink } from "./links";
 import { computeRestoreDryRun } from "./restore";
 import { enqueueJob } from "./runner";
 import { CANCELLABLE, KILL_STEPS, RESTORE_STEPS, TERMINAL, type Run, type StepRec } from "./types";
@@ -57,23 +71,39 @@ export function assertDestructiveAllowed(ctx: KsContext, run: Pick<Run, "type" |
 
 export function normalizeOptions(o: Partial<RunOptions> | undefined): RunOptions {
   const opt = { ...DEFAULT_OPTIONS, ...(o ?? {}) };
-  if (!["KEEP_HIDDEN", "DELETE_WITH_LEADS"].includes(opt.callsPolicy)) throw new KsError("BAD_OPTIONS", "invalid callsPolicy");
-  if (!["INCLUDE", "EXCLUDE"].includes(opt.humanTouchedPolicy)) throw new KsError("BAD_OPTIONS", "invalid humanTouchedPolicy");
-  opt.autoBackfillExtraction = Boolean(opt.autoBackfillExtraction);
-  return opt;
+  if (opt.callsPolicy !== FIXED_CALLS_POLICY) throw new KsError("BAD_OPTIONS", "invalid callsPolicy");
+  if (opt.humanTouchedPolicy !== FIXED_HUMAN_TOUCHED_POLICY) throw new KsError("BAD_OPTIONS", "invalid humanTouchedPolicy");
+  if (Boolean(opt.autoBackfillExtraction) !== FIXED_AUTO_BACKFILL_EXTRACTION) {
+    throw new KsError("BAD_OPTIONS", "invalid autoBackfillExtraction");
+  }
+  return { ...DEFAULT_OPTIONS };
 }
 
 function validLinks(links: unknown): LinkId[] {
+  if (links === undefined) return [...LINK_IDS];
   if (!Array.isArray(links) || !links.length) throw new KsError("BAD_LINKS", "pick at least one link");
   const out = [...new Set(links)].filter(isLinkId);
   if (out.length !== links.length) throw new KsError("BAD_LINKS", "unknown link id");
   return LINK_IDS.filter((l) => out.includes(l));
 }
 
+export async function assertBackupHealthy(ctx: KsContext): Promise<void> {
+  try {
+    await ctx.backup.command({ ping: 1 });
+  } catch {
+    throw new KsError("BACKUP_UNHEALTHY", "backup database is unreachable or unhealthy", 503);
+  }
+}
+
+async function cleanupUnconfirmedRun(ctx: KsContext, runId: string): Promise<void> {
+  await runsCol(ctx).deleteMany({ _id: runId, state: { $in: ["REQUESTED", "DRY_RUN_DONE"] } });
+  await ctx.crm.collection(KS_COLL.audit).deleteMany({ runId });
+}
+
 /** Preview / Kill request: creates the run and its mandatory dry run (read-only; writes only the run doc). */
 export async function requestKill(
   ctx: KsContext,
-  input: { mode: Mode; links: LinkId[]; options?: Partial<RunOptions>; by: string }
+  input: { mode: Mode; links?: LinkId[]; options?: Partial<RunOptions>; by: string }
 ): Promise<Run> {
   if (!MODES.includes(input.mode)) throw new KsError("BAD_MODE", "invalid mode");
   const links = validLinks(input.links);
@@ -233,6 +263,20 @@ export async function resumeRun(ctx: KsContext, runId: string, by: string): Prom
   return mustGetRun(ctx, runId);
 }
 
+export async function validateRestoreSource(ctx: KsContext, sourceRunId: string): Promise<Run> {
+  const source = await mustGetRun(ctx, sourceRunId);
+  if (source.type !== "KILL") throw new KsError("BAD_SOURCE", "pick a kill run to restore");
+  if (!source.pausedAt) throw new KsError("BAD_SOURCE", "this run never paused anything: nothing to restore");
+  if (!["DONE", "FAILED", "CANCELLED", "ROLLING_BACK"].includes(source.state)) {
+    throw new KsError("BAD_SOURCE", `kill run is still ${source.state}`, 409);
+  }
+  if (source.restoredBy) {
+    const prev = await getRun(ctx, source.restoredBy);
+    if (prev?.state === "DONE") throw new KsError("ALREADY_RESTORED", "this run was already restored", 409);
+  }
+  return source;
+}
+
 /** Restore (or Roll back): creates a RESTORE run for a kill run + its dry run. Safe to click twice. */
 export async function requestRestore(
   ctx: KsContext,
@@ -287,6 +331,79 @@ export async function requestRestore(
   const restoreDryRun = await computeRestoreDryRun(ctx, source, options);
   await saveRun(ctx, id, { restoreDryRun, state: "DRY_RUN_DONE" });
   return (await getRun(ctx, id))!;
+}
+
+/**
+ * One-step kill: runs the dry run internally across all 4 links with fixed
+ * policy, enforces every engine guard (destructive flag, backup separation,
+ * backup health, free space, count drift, locks), supplies phrase/ack, and
+ * confirms in one call. Refuses with nothing changed if any check fails.
+ */
+export async function applyKill(ctx: KsContext, input: { mode: Mode; by: string }): Promise<Run> {
+  if (!MODES.includes(input.mode)) throw new KsError("BAD_MODE", "invalid mode");
+  assertDestructiveAllowed(ctx, { type: "KILL", mode: input.mode });
+  if (input.mode === "UNLINK_BACKUP_DELETE") {
+    await assertBackupHealthy(ctx);
+  }
+  for (const l of LINK_IDS) {
+    const link = await getLink(ctx, l);
+    if (link?.lock) {
+      throw new KsError("LINK_BUSY", `${l} is locked by run ${link.lock.runId}`, 409);
+    }
+  }
+  const run = await requestKill(ctx, { mode: input.mode, links: [...LINK_IDS], options: DEFAULT_OPTIONS, by: input.by });
+  try {
+    const res = await confirmRun(ctx, run._id, {
+      phrase: confirmationPhrase(run),
+      ackHumanTouched: true,
+      by: input.by,
+    });
+    if (!res.ok) throw new KsError(res.code, res.message, 409);
+    return res.run;
+  } catch (e) {
+    await cleanupUnconfirmedRun(ctx, run._id);
+    throw e;
+  }
+}
+
+/**
+ * One-step restore: validates the source kill run, enforces every engine guard
+ * (destructive flag, backup separation, backup health/verification, locks),
+ * runs the restore dry run internally, supplies the confirmation phrase, and
+ * confirms in one call. Refuses with nothing changed if any check fails.
+ */
+export async function applyRestore(ctx: KsContext, input: { sourceRunId: string; by: string }): Promise<Run> {
+  const source = await validateRestoreSource(ctx, input.sourceRunId);
+  assertDestructiveAllowed(ctx, { type: "RESTORE", mode: source.mode });
+  if (source.mode === "UNLINK_BACKUP_DELETE") {
+    await assertBackupHealthy(ctx);
+  }
+  for (const l of source.links) {
+    const link = await getLink(ctx, l);
+    if (link?.lock && link.lock.runId !== source._id) {
+      throw new KsError("LINK_BUSY", `${l} is locked by run ${link.lock.runId}`, 409);
+    }
+  }
+  const existingActive = (await runsCol(ctx)
+    .find({ type: "RESTORE", sourceRunId: source._id, state: { $nin: ["DONE", "FAILED", "CANCELLED"] } })
+    .limit(1)
+    .toArray()) as Run[];
+  const run = await requestRestore(ctx, { sourceRunId: source._id, by: input.by });
+  const createdHere = existingActive.length === 0;
+  try {
+    if (source.mode === "UNLINK_BACKUP_DELETE" && source.verifiedAt && (!run.restoreDryRun?.backupFound || !run.restoreDryRun?.backupVerified)) {
+      throw new KsError("BACKUP_UNHEALTHY", "backup manifest missing or unverified: restore refused", 409);
+    }
+    const res = await confirmRun(ctx, run._id, {
+      phrase: confirmationPhrase(run),
+      by: input.by,
+    });
+    if (!res.ok) throw new KsError(res.code, res.message, 409);
+    return res.run;
+  } catch (e) {
+    if (createdHere) await cleanupUnconfirmedRun(ctx, run._id);
+    throw e;
+  }
 }
 
 export async function getManifest(ctx: KsContext, runId: string): Promise<Doc | null> {

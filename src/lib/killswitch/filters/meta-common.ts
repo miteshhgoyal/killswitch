@@ -62,6 +62,11 @@ export const metaChildren: ChildSpec[] = [
     filter: (ids) => ({ ...NEVER_TOUCH, leadIds: { $in: ids } }),
     keep: (doc, set) => allIn(doc.leadIds, set, idKey),
   },
+  {
+    collection: "raw_queries",
+    role: "owned",
+    filter: (ids) => ({ ...NEVER_TOUCH, matchedSource: "meta", matchedLeadId: { $in: ids } }),
+  },
 ];
 
 export const metaCheckpoints: CheckpointSpec[] = [

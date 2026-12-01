@@ -20,13 +20,41 @@ export type LinkScope = {
   primaryBytes: number;
   /** Old-CRM calls attached to target leads: never touched, only reported. */
   oldCrmCallsKept: number;
+  /** Calls / messages / identities excluded because their phone belongs to an existing member. */
+  memberSharedCallsKept: number;
 };
 
-function phone10(doc: Doc): string | null {
-  const raw = doc.phoneKey ?? doc.phoneLast10 ?? doc.phone;
+function last10(raw: unknown): string | null {
   if (raw == null) return null;
   const d = String(raw).replace(/\D/g, "");
   return d.length >= 10 ? d.slice(-10) : null;
+}
+
+function phone10(doc: Doc): string | null {
+  return last10(doc.phoneKey ?? doc.phoneLast10 ?? doc.phone ?? doc.destinationNumber);
+}
+
+export async function memberPhoneSet(ctx: KsContext): Promise<Set<string>> {
+  const set = new Set<string>();
+  for await (const batch of scan(ctx, "crm", "members", {}, { projection: { phone: 1, phoneKey: 1, phoneLast10: 1 } })) {
+    for (const m of batch) {
+      const p = last10(m.phone ?? m.phoneKey ?? m.phoneLast10);
+      if (p) set.add(p);
+    }
+  }
+  return set;
+}
+
+function isMemberSharedChild(doc: Doc, targetPhoneById: Map<string, string | null>, memberPhones: Set<string>): boolean {
+  if (doc.member != null) return true;
+  const p = phone10(doc);
+  if (p && memberPhones.has(p)) return true;
+  const parentId = doc.leadId ?? doc.lead ?? doc.matchedLeadId;
+  if (parentId != null) {
+    const parentPhone = targetPhoneById.get(idKey(parentId));
+    if (parentPhone && memberPhones.has(parentPhone)) return true;
+  }
+  return false;
 }
 
 /** Page through a collection by _id so huge scans never load everything at once. */
@@ -53,8 +81,10 @@ export async function resolveLinkScope(
   ctx: KsContext,
   linkId: LinkId,
   options: RunOptions,
-  runLinks: ReadonlySet<LinkId>
+  runLinks: ReadonlySet<LinkId>,
+  memberPhones?: Set<string>
 ): Promise<LinkScope> {
+  const members = memberPhones ?? (await memberPhoneSet(ctx));
   const f = getFilter(linkId);
   const scope: LinkScope = {
     linkId,
@@ -69,6 +99,7 @@ export async function resolveLinkScope(
     children: [],
     primaryBytes: 0,
     oldCrmCallsKept: 0,
+    memberSharedCallsKept: 0,
   };
 
   for await (const batch of scan(ctx, "crm", f.primary.collection, f.primary.filter)) {
@@ -85,7 +116,7 @@ export async function resolveLinkScope(
       scope.matched++;
       const ht = f.primary.isHumanTouched(doc);
       if (ht) scope.humanTouched++;
-      if (ht && options.humanTouchedPolicy === "EXCLUDE") {
+      if (ht && (options.humanTouchedPolicy as string) === "EXCLUDE") {
         scope.detached.push({ id: doc._id });
         continue;
       }
@@ -96,6 +127,7 @@ export async function resolveLinkScope(
 
   const parentIds = scope.targets.map((t) => t.id);
   const parentKeys = new Set(parentIds.map(idKey));
+  const targetPhoneById = new Map(scope.targets.map((t) => [idKey(t.id), t.phone10]));
   for (const child of f.children) {
     const entry = { collection: child.collection, role: child.role, ids: [] as unknown[], bytes: 0 };
     const seen = new Set<string>();
@@ -106,6 +138,10 @@ export async function resolveLinkScope(
           const k = idKey(doc._id);
           if (seen.has(k)) continue;
           seen.add(k);
+          if (child.role === "calls" && isMemberSharedChild(doc, targetPhoneById, members)) {
+            scope.memberSharedCallsKept++;
+            continue;
+          }
           entry.ids.push(doc._id);
           entry.bytes += bsonSize(doc);
         }
@@ -126,9 +162,10 @@ export async function resolveLinkScope(
   return scope;
 }
 
-export async function resolveScopes(ctx: KsContext, links: LinkId[], options: RunOptions): Promise<LinkScope[]> {
+export async function resolveScopes(ctx: KsContext, links: LinkId[], options: RunOptions, memberPhones?: Set<string>): Promise<LinkScope[]> {
   const runLinks = new Set(links);
+  const members = memberPhones ?? (await memberPhoneSet(ctx));
   const out: LinkScope[] = [];
-  for (const l of links) out.push(await resolveLinkScope(ctx, l, options, runLinks));
+  for (const l of links) out.push(await resolveLinkScope(ctx, l, options, runLinks, members));
   return out;
 }

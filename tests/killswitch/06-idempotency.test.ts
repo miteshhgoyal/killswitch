@@ -13,7 +13,7 @@ describe("idempotency", () => {
 
   it("double-click confirm creates one job and one run", async () => {
     env = await setup();
-    const run = await requestKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", links: ["crm.ads_leads_pull"], options: { humanTouchedPolicy: "INCLUDE" }, by: "a" });
+    const run = await requestKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", links: ["crm.ads_leads_pull"], by: "a" });
     const input = { phrase: confirmationPhrase(run), ackHumanTouched: true, by: "a" };
     const [a, b] = await Promise.all([confirmRun(env.ctx, run._id, input), confirmRun(env.ctx, run._id, input)]);
     assert.equal(a.ok, true);
@@ -34,7 +34,7 @@ describe("idempotency", () => {
 
   it("two workers ticking at once: one claims, result identical, no duplicates", async () => {
     env = await setup();
-    const run = await requestKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", links: ALL_LINKS, options: { callsPolicy: "DELETE_WITH_LEADS", humanTouchedPolicy: "INCLUDE" }, by: "a" });
+    const run = await requestKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", links: ALL_LINKS, by: "a" });
     await confirmRun(env.ctx, run._id, { phrase: confirmationPhrase(run), ackHumanTouched: true, by: "a" });
     const w2 = env.newWorker("w2");
     for (let i = 0; i < 100; i++) {

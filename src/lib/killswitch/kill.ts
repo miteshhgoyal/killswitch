@@ -147,7 +147,7 @@ const masking: StepExecutor = async ({ ctx, run }) => {
 /* ───────────────────────── BACKING_UP (Mode 3) ───────────────────────── */
 
 export function backedRoles(run: Pick<Run, "options">): RunItem["role"][] {
-  return run.options.callsPolicy === "DELETE_WITH_LEADS" ? ["primary", "owned", "calls"] : ["primary", "owned"];
+  return (run.options.callsPolicy as string) === "KEEP_HIDDEN" ? ["primary", "owned"] : ["primary", "owned", "calls"];
 }
 
 async function backupCheckpointDocs(ctx: KsContext, run: Run): Promise<number> {
@@ -329,7 +329,7 @@ const deleting: StepExecutor = async (env) => {
   const manifest = await ctx.backup.collection(BK_COLL.manifests).findOne({ _id: run._id });
   if (!manifest?.verified) throw new KsError("NOT_VERIFIED", "backup not verified: delete refused");
   const counts: Doc = {};
-  if (run.options.callsPolicy === "KEEP_HIDDEN") counts.callsHidden = await flagItems(ctx, run, ["calls"], "ksHidden");
+  if ((run.options.callsPolicy as string) === "KEEP_HIDDEN") counts.callsHidden = await flagItems(ctx, run, ["calls"], "ksHidden");
   counts.detached = await flagItems(ctx, run, ["detached"], "ksDetached");
   const done: Doc = { ...(run.progress?.deleted ?? {}) };
   const groups = (await itemGroups(ctx, run._id)).filter((g) => backedRoles(run).includes(g.role));

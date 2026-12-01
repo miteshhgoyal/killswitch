@@ -61,7 +61,7 @@ describe("destructive guards", () => {
 
   it("flag turned off after confirm: the job refuses to run destructive steps", async () => {
     env = await setup({ allowDestructive: true });
-    const run = await requestKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", links: ["crm.ads_leads_pull"], options: { humanTouchedPolicy: "INCLUDE" }, by: "a" });
+    const run = await requestKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", links: ["crm.ads_leads_pull"], by: "a" });
     assert.equal((await confirmRun(env.ctx, run._id, { phrase: confirmationPhrase(run), ackHumanTouched: true, by: "a" })).ok, true);
     env.ctx.allowDestructive = false;
     await env.drain();
@@ -81,7 +81,7 @@ describe("destructive guards", () => {
 
   it("wrong phrase, stale dry run and missing acknowledgement are refused", async () => {
     env = await setup();
-    const run = await requestKill(env.ctx, { mode: "UNLINK_MASK", links: ["crm.ads_leads_pull"], options: { humanTouchedPolicy: "INCLUDE" }, by: "a" });
+    const run = await requestKill(env.ctx, { mode: "UNLINK_MASK", links: ["crm.ads_leads_pull"], by: "a" });
     assert.equal((await confirmRun(env.ctx, run._id, { phrase: "KILL nope", by: "a" }) as any).code, "BAD_PHRASE");
     assert.equal((await confirmRun(env.ctx, run._id, { phrase: confirmationPhrase(run), by: "a" }) as any).code, "ACK_REQUIRED");
     env.clock.advance(31 * 60_000);
@@ -90,7 +90,7 @@ describe("destructive guards", () => {
 
   it("counts drifting more than 2% since the dry run force a new dry run", async () => {
     env = await setup();
-    const run = await requestKill(env.ctx, { mode: "UNLINK_MASK", links: ["crm.ads_leads_pull"], options: { humanTouchedPolicy: "INCLUDE" }, by: "a" });
+    const run = await requestKill(env.ctx, { mode: "UNLINK_MASK", links: ["crm.ads_leads_pull"], by: "a" });
     await env.crm.collection("social_leads").insertOne({ externalId: "new-ext-1", name: "Lead NEW", phone: "919100000777", status: "new", callCount: 0 });
     const c = await confirmRun(env.ctx, run._id, { phrase: confirmationPhrase(run), ackHumanTouched: true, by: "a" });
     assert.equal((c as any).code, "COUNTS_DRIFTED");

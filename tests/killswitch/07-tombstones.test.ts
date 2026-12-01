@@ -12,7 +12,7 @@ describe("tombstones", () => {
 
   it("a full re-sync after a permanent delete does not resurrect deleted leads", async () => {
     env = await setup();
-    const k = await kill(env, "UNLINK_BACKUP_DELETE", ["crm.ads_leads_pull"], { callsPolicy: "DELETE_WITH_LEADS", humanTouchedPolicy: "INCLUDE" });
+    const k = await kill(env, "UNLINK_BACKUP_DELETE", ["crm.ads_leads_pull"]);
     assert.equal(k.state, "DONE", k.error ?? "");
     assert.equal(await env.crm.collection("social_leads").countDocuments({ externalId: { $exists: true } }), 0);
     const ext = String(env.fx.ids.f2.length ? (await env.socialLeads.collection("leads").findOne({}))!._id : "");
@@ -37,7 +37,7 @@ describe("tombstones", () => {
 
   it("extraction tombstones block re-extraction of deleted leads", async () => {
     env = await setup();
-    const k = await kill(env, "UNLINK_BACKUP_DELETE", ["crm.leads_capture_extraction"], { callsPolicy: "DELETE_WITH_LEADS", humanTouchedPolicy: "INCLUDE" });
+    const k = await kill(env, "UNLINK_BACKUP_DELETE", ["crm.leads_capture_extraction"]);
     assert.equal(k.state, "DONE", k.error ?? "");
     const keys = await env.crm.collection("ks_tombstones").find({ linkId: "crm.leads_capture_extraction" }).toArray();
     assert.equal(keys.length, 5);

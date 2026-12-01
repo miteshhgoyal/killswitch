@@ -1,14 +1,14 @@
 /** 5. Fault injection: a crash after every step (and mid-batch) resumes with no duplicates or loss. */
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { backupCollectionName, KS_COLL } from "../../src/lib/killswitch/config";
+import { backupCollectionName, DEFAULT_OPTIONS, KS_COLL } from "../../src/lib/killswitch/config";
 import { getRun } from "../../src/lib/killswitch/runs";
 import { KILL_STEPS, RESTORE_STEPS } from "../../src/lib/killswitch/types";
 import { setup, type TestEnv } from "./support/harness";
 import { snapshotCollections, TARGET_COLLECTIONS } from "./support/fixtures";
 import { ALL_LINKS, kill, restore } from "./support/flows";
 
-const OPTIONS = { callsPolicy: "DELETE_WITH_LEADS", humanTouchedPolicy: "INCLUDE" } as const;
+const OPTIONS = DEFAULT_OPTIONS;
 
 const KILL_POINTS = [
   ...KILL_STEPS.UNLINK_BACKUP_DELETE.flatMap((s) => [`before-advance:${s}`, `after-advance:${s}`]),

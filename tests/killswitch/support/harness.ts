@@ -66,9 +66,9 @@ async function realBackend(): Promise<null | { crm: KsDb; backup: KsDb; lc: KsDb
   } catch {
     return null;
   }
-  const crmSrv = await mms.MongoMemoryServer.create();
-  const bkSrv = await mms.MongoMemoryServer.create();
-  const srcSrv = await mms.MongoMemoryServer.create();
+  const crmSrv = await mms.MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
+  const bkSrv = await mms.MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
+  const srcSrv = await mms.MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
   const c1 = new mongoose.mongo.MongoClient(crmSrv.getUri());
   const c2 = new mongoose.mongo.MongoClient(bkSrv.getUri());
   const c3 = new mongoose.mongo.MongoClient(srcSrv.getUri());
