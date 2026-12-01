@@ -1,0 +1,40 @@
+{
+  "name": "simpleadmin",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test:killswitch",
+    "test:killswitch": "node --conditions=react-server --import tsx --test \"tests/killswitch/*.test.ts\"",
+    "killswitch:worker": "tsx --env-file=.env scripts/killswitch-worker.ts"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "jose": "^6.2.13",
+    "libphonenumber-js": "^1.13.17",
+    "lucide-react": "latest",
+    "mongoose": "^9.11.3",
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "recharts": "^3.11.0",
+    "server-only": "^0.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.3",
+    "tailwindcss": "^4",
+    "tsx": "^4.23.15",
+    "typescript": "^5"
+  },
+  "packageManager": "pnpm@11.22.0"
+}

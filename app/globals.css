@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+/* Class-based dark mode for admin: a `dark` class on <html>. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Simple Admin Design Tokens */
+  --primary: #7C3AED;
+  --primary-bright: #8B5CF6;
+  --primary-tint: rgba(124, 58, 237, 0.12);
+  --primary-foreground: #FFFFFF;
+  --primary-50: #F7F5FF;
+  --primary-100: #EBE8FF;
+  --primary-200: #DAD2FF;
+  --primary-300: #C3B4FF;
+  --primary-400: #AB91FF;
+  --primary-500: #9569FF;
+  --primary-600: #8141F4;
+  --primary-700: #6A2CCE;
+  --primary-800: #521BA5;
+  --primary-900: #3D127F;
+  --primary-950: #280657;
+  --black: #080B11;
+  --nav-bg: #090D15;
+  --dark-card-bg: #0F1420;
+  --dark-card-border: rgba(255, 255, 255, 0.08);
+  --hero-overlay: rgba(0, 0, 0, 0.55);
+  --light-bg: #F8FAFC;
+  --white: #FFFFFF;
+  --text-dark: #0F172A;
+  --text-muted-light: #64748B;
+  --text-muted-dark: #94A3B8;
+  --nav-link: #94A3B8;
+  --divider-light: #E2E8F0;
+  --divider-dark: rgba(255, 255, 255, 0.08);
+  --icon-green: #10B981;
+  --index-number: #8A9A84;
+  --success: #16A34A;
+  --danger: #DC2626;
+  --warning: #D97706;
+
+  /* Gradients */
+  --grad-logo: linear-gradient(135deg, #A855F7, #7C3AED);
+  --grad-hero: linear-gradient(180deg, rgba(8, 11, 17, 0.70), rgba(8, 11, 17, 0.40));
+  --grad-light-glow: radial-gradient(circle at top right, #F5F3FF, #F8FAFC);
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+
+  /* Shadows */
+  --shadow-card: 0 10px 30px -5px rgba(0, 0, 0, 0.08), 0 4px 10px -3px rgba(0, 0, 0, 0.04);
+  --shadow-floating: 0 20px 40px -10px rgba(0, 0, 0, 0.25);
+  --shadow-button: 0 4px 14px rgba(124, 58, 237, 0.35);
+
+  /* Fonts mapped to Next.js font variables */
+  --font-heading: var(--font-manrope), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-body: var(--font-dm-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+/* Tailwind v4 theme mapping */
+@theme inline {
+  --font-heading: var(--font-heading);
+  --font-body: var(--font-body);
+  --font-sans: var(--font-body);
+
+  --color-primary: var(--primary);
+  --color-primary-bright: var(--primary-bright);
+  --color-primary-tint: var(--primary-tint);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-50: var(--primary-50);
+  --color-primary-100: var(--primary-100);
+  --color-primary-200: var(--primary-200);
+  --color-primary-300: var(--primary-300);
+  --color-primary-400: var(--primary-400);
+  --color-primary-500: var(--primary-500);
+  --color-primary-600: var(--primary-600);
+  --color-primary-700: var(--primary-700);
+  --color-primary-800: var(--primary-800);
+  --color-primary-900: var(--primary-900);
+  --color-primary-950: var(--primary-950);
+  --color-black: var(--black);
+  --color-nav-bg: var(--nav-bg);
+  --color-dark-card: var(--dark-card-bg);
+  --color-dark-border: var(--dark-card-border);
+  --color-light-bg: var(--light-bg);
+  --color-text-dark: var(--text-dark);
+  --color-text-muted-light: var(--text-muted-light);
+  --color-text-muted-dark: var(--text-muted-dark);
+  --color-nav-link: var(--nav-link);
+  --color-divider-light: var(--divider-light);
+  --color-divider-dark: var(--divider-dark);
+  --color-icon-green: var(--icon-green);
+  --color-index-number: var(--index-number);
+  --color-success: var(--success);
+  --color-danger: var(--danger);
+  --color-warning: var(--warning);
+
+  /* CamelCase aliases for safety across all components */
+  --color-primaryBright: var(--primary-bright);
+  --color-primaryTint: var(--primary-tint);
+  --color-navBg: var(--nav-bg);
+  --color-darkCard: var(--dark-card-bg);
+  --color-darkCardBg: var(--dark-card-bg);
+  --color-darkCardBorder: var(--dark-card-border);
+  --color-lightBg: var(--light-bg);
+  --color-textDark: var(--text-dark);
+  --color-textMutedLight: var(--text-muted-light);
+  --color-textMutedDark: var(--text-muted-dark);
+  --color-navLink: var(--nav-link);
+  --color-dividerLight: var(--divider-light);
+  --color-dividerDark: var(--divider-dark);
+
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-pill: var(--radius-pill);
+
+  --shadow-card: var(--shadow-card);
+  --shadow-floating: var(--shadow-floating);
+  --shadow-button: var(--shadow-button);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-body);
+  color: var(--text-dark);
+  background-color: var(--light-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Simple Admin Headline Highlight Pattern: last 2-3 words in primary purple */
+.osa-hl span.osa-hl-accent {
+  color: var(--primary);
+}
+
+/* Button with Arrow micro-interaction */
+.osa-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  font-size: 14px;
+  padding: 12px 18px;
+  border-radius: 8px;
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--shadow-button);
+  transition: background-color 200ms ease, transform 150ms ease, filter 200ms ease;
+  cursor: pointer;
+}
+.osa-btn-primary:hover {
+  background-color: var(--primary-bright);
+}
+.osa-btn-primary:hover .osa-btn-arrow {
+  transform: translateX(3px);
+}
+.osa-btn-arrow {
+  transition: transform 200ms ease;
+}
+
+/* Reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
