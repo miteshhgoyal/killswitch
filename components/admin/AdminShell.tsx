@@ -5,16 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { ToastProvider } from "./Toast";
 import { useThemeMode } from "@/components/theme-mode";
-import {
-  ShieldAlert,
-  LogOut,
-  Sun,
-  Moon,
-  Menu,
-  X,
-  ExternalLink,
-  Settings,
-} from "lucide-react";
+import { ShieldAlert, LogOut, Sun, Moon, Menu, X } from "lucide-react";
 
 const navItems = [
   {
@@ -22,14 +13,9 @@ const navItems = [
     label: "Kill Switch",
     icon: ShieldAlert,
   },
-  {
-    href: "/admin/settings",
-    label: "Settings",
-    icon: Settings,
-  },
 ];
 
-export function AdminShell({ children, title: _title }: { children: ReactNode; title?: string }) {
+export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -50,17 +36,11 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
   return (
     <ToastProvider>
       <div className="min-h-screen bg-slate-50 dark:bg-[#080B11] text-slate-900 dark:text-white flex">
-        {/* Desktop Sidebar: pinned to the viewport, never scrolls with the page */}
-        <aside className="hidden lg:flex w-64 flex-col sticky top-0 h-dvh self-start overflow-hidden border-r border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420] shrink-0">
-          {/* Logo */}
-          <div className="h-16 px-6 flex items-center border-b border-slate-200 dark:border-white/[0.08] shrink-0">
-            
-          </div>
-
-          {/* Navigation Links */}
-          <nav className="flex-1 min-h-0 px-3 py-6 space-y-1 overflow-hidden">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex w-56 flex-col sticky top-0 h-dvh self-start overflow-hidden border-r border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420] shrink-0">
+          <nav className="flex-1 min-h-0 px-3 py-5 space-y-1 overflow-hidden">
             {navItems.map((item) => {
-              const active = item.href === "/admin" ? pathname === "/admin" : pathname.startsWith(item.href);
+              const active = pathname.startsWith(item.href);
               const Icon = item.icon;
               return (
                 <Link
@@ -79,17 +59,15 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
             })}
           </nav>
 
-          {/* Bottom Actions */}
-          <div className="p-4 border-t border-slate-200 dark:border-white/[0.08] space-y-2 shrink-0">
-            <Link
-              href="/"
-              target="_blank"
-              className="flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-primary dark:hover:text-primary-bright transition rounded-lg hover:bg-slate-100 dark:hover:bg-white/[0.05]"
+          <div className="p-3 border-t border-slate-200 dark:border-white/[0.08] space-y-1 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.05] rounded-lg cursor-pointer"
             >
-              <span>View Live Form</span>
-              <ExternalLink className="size-3.5" aria-hidden="true" />
-            </Link>
-
+              <span>Theme</span>
+              {isDark ? <Sun className="size-4 text-amber-400" /> : <Moon className="size-4" />}
+            </button>
             <button
               type="button"
               onClick={handleLogout}
@@ -103,10 +81,8 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
 
         {/* Mobile Header and Drawer */}
         <div className="flex-1 flex flex-col min-w-0">
-          <header className="lg:hidden h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420]">
-            <Link href="/admin">
-             
-            </Link>
+          <header className="lg:hidden h-12 px-4 flex items-center justify-between border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0F1420]">
+            <span className="text-xs font-semibold">Kill Switch</span>
             <button
               type="button"
               onClick={() => setMobileOpen(!mobileOpen)}
@@ -119,10 +95,10 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
 
           {mobileOpen && (
             <div className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex">
-              <div className="w-64 bg-white dark:bg-[#0F1420] h-dvh overflow-hidden p-4 flex flex-col justify-between">
+              <div className="w-56 bg-white dark:bg-[#0F1420] h-dvh overflow-hidden p-4 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-white/[0.08]">
-                
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/[0.08]">
+                    <span className="text-xs font-semibold">Menu</span>
                     <button
                       type="button"
                       onClick={() => setMobileOpen(false)}
@@ -133,7 +109,7 @@ export function AdminShell({ children, title: _title }: { children: ReactNode; t
                   </div>
                   <nav className="mt-4 space-y-1">
                     {navItems.map((item) => {
-                      const active = item.href === "/admin" ? pathname === "/admin" : pathname.startsWith(item.href);
+                      const active = pathname.startsWith(item.href);
                       const Icon = item.icon;
                       return (
                         <Link

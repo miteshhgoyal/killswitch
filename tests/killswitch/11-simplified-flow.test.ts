@@ -130,6 +130,56 @@ describe("applyKill and applyRestore", () => {
     await assert.rejects(applyRestore(env.ctx, { sourceRunId: k3._id, by: "admin@test" }), /unreachable|unhealthy/);
     assert.equal(await env.crm.collection("ks_runs").countDocuments({ type: "RESTORE" }), 0);
   });
+
+  it("escalating Mode 1 -> Mode 2 -> Mode 3 without restoring, then one-click applyRestore restores all byte-for-byte", async () => {
+    env = await setup();
+    const before = await checksums(env.crm);
+    const beforeBytes = await snapshotCollections(env.crm, TARGET_COLLECTIONS);
+
+    // 1. Mode 1 (Unlink only)
+    const k1 = await applyKill(env.ctx, { mode: "UNLINK_ONLY", by: "admin@test" });
+    await env.drain();
+    assert.equal((await getRun(env.ctx, k1._id))?.state, "DONE");
+
+    // Re-applying Mode 1 or lower is refused until restored
+    await assert.rejects(applyKill(env.ctx, { mode: "UNLINK_ONLY", by: "admin@test" }), /already active/);
+
+    // 2. Escalate to Mode 2 (Unlink + hide) without restoring Mode 1
+    const k2 = await applyKill(env.ctx, { mode: "UNLINK_MASK", by: "admin@test" });
+    await env.drain();
+    assert.equal((await getRun(env.ctx, k2._id))?.state, "DONE");
+    assert.equal(await env.crm.collection("social_leads").countDocuments({ "ksHidden.runId": k2._id }), 6);
+
+    // 3. Escalate to Mode 3 (Unlink + backup + delete) without restoring Mode 1 or Mode 2
+    const k3 = await applyKill(env.ctx, { mode: "UNLINK_BACKUP_DELETE", by: "admin@test" });
+    await env.drain();
+    assert.equal((await getRun(env.ctx, k3._id))?.state, "DONE");
+    assert.equal(await env.crm.collection("social_leads").countDocuments({ externalId: { $exists: true } }), 0);
+
+    // 4. One-click Restore All (no sourceRunId): restores Mode 3 data, clears tombstones, strips Mode 2 ksHidden, marks all 3 restored
+    const r = await applyRestore(env.ctx, { by: "admin@test" });
+    await env.drain();
+    const rDone = (await getRun(env.ctx, r._id))!;
+    assert.equal(rDone.state, "DONE", rDone.error ?? "");
+    assert.deepEqual(rDone.sourceRunIds, [k1._id, k2._id, k3._id]);
+
+    for (const id of [k1._id, k2._id, k3._id]) {
+      assert.equal((await getRun(env.ctx, id))?.restoredBy, r._id);
+    }
+    assert.equal(await env.crm.collection("ks_tombstones").countDocuments({}), 0);
+    assert.equal(await env.crm.collection("social_leads").countDocuments({ ksHidden: { $exists: true } }), 0);
+    assert.deepEqual(await checksums(env.crm), before, "all target collections identical by checksum after multi-kill restore");
+    const afterBytes = await snapshotCollections(env.crm, TARGET_COLLECTIONS);
+    for (const coll of TARGET_COLLECTIONS) {
+      assert.deepEqual([...afterBytes[coll].keys()].sort(), [...beforeBytes[coll].keys()].sort(), `${coll} _ids`);
+      for (const [id, b] of beforeBytes[coll]) assert.equal(afterBytes[coll].get(id), b, `${coll} ${id} bytes`);
+    }
+    for (const l of LINK_IDS) {
+      const link = await env.crm.collection("ks_links").findOne({ _id: l });
+      assert.equal(link!.desiredState, "active");
+      assert.equal(link!.lock, null);
+    }
+  });
 });
 
 describe("simplified killswitch API routes", () => {
@@ -300,15 +350,15 @@ describe("simplified killswitch API routes", () => {
     const finishedKill = await getRun(ctx, appKill.data.run.id);
     assert.equal(finishedKill?.state, "DONE");
 
-    // 3. Restore preview: read-only.
-    const prevRest = await reqJson(restoreRoute, { sourceRunId: finishedKill!._id, apply: false });
+    // 3. Restore all preview (without sourceRunId): read-only.
+    const prevRest = await reqJson(restoreRoute, { apply: false });
     assert.equal(prevRest.status, 200);
     assert.equal(prevRest.data.ok, true);
     assert.equal(prevRest.data.restoreDryRun.sourceRunId, finishedKill!._id);
     assert.equal(await ctx.crm.collection("ks_runs").countDocuments({ type: "RESTORE" }), 0);
 
-    // 4. Restore apply: starts immediately.
-    const appRest = await reqJson(restoreRoute, { sourceRunId: finishedKill!._id, apply: true });
+    // 4. Restore all apply (without sourceRunId): starts immediately.
+    const appRest = await reqJson(restoreRoute, { apply: true });
     assert.equal(appRest.status, 200);
     assert.equal(appRest.data.run.state, "CONFIRMED");
     await drain();

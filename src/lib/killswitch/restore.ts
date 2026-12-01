@@ -18,10 +18,12 @@ const BUSINESS_KEY: Record<string, string> = {
 };
 const ROLE_ORDER = ["primary", "calls", "owned"]; // parents first, then children
 
-async function sourceRun(ctx: KsContext, run: Run): Promise<Run> {
-  const s = (await ctx.crm.collection(KS_COLL.runs).findOne({ _id: run.sourceRunId })) as Run | null;
-  if (!s) throw new KsError("BAD_SOURCE", "source kill run missing");
-  return s;
+export async function resolveRestoreSources(ctx: KsContext, run: Run): Promise<Run[]> {
+  const ids = run.sourceRunIds?.length ? run.sourceRunIds : run.sourceRunId ? [run.sourceRunId] : [];
+  if (!ids.length) throw new KsError("BAD_SOURCE", "source kill run missing");
+  const docs = (await ctx.crm.collection(KS_COLL.runs).find({ _id: { $in: ids } }).sort({ createdAt: 1 }).toArray()) as Run[];
+  if (!docs.length) throw new KsError("BAD_SOURCE", "source kill run missing");
+  return docs;
 }
 
 async function manifestFor(ctx: KsContext, runId: string): Promise<Doc | null> {
@@ -36,16 +38,37 @@ function orderedCollections(manifest: Doc): { collection: string; role: string }
 
 /* ───────────────────────── dry run ───────────────────────── */
 
-export async function computeRestoreDryRun(ctx: KsContext, source: Run, options: RunOptions): Promise<Doc> {
-  const out: Doc = { at: ctx.now(), sourceRunId: source._id, mode: source.mode, collections: {}, backfill: {} };
-  const manifest = source.mode === "UNLINK_BACKUP_DELETE" ? await manifestFor(ctx, source._id) : null;
-  out.backupVerified = Boolean(manifest?.verified);
-  out.backupFound = Boolean(manifest);
+export async function computeRestoreDryRun(ctx: KsContext, sourceOrSources: Run | Run[], options: RunOptions): Promise<Doc> {
+  const sources = Array.isArray(sourceOrSources) ? sourceOrSources : [sourceOrSources];
+  if (!sources.length) throw new KsError("BAD_SOURCE", "no kill runs to restore");
+  const earliest = sources[0];
+  const latest = sources[sources.length - 1];
+  const sourceIds = sources.map((s) => s._id);
+  const mode3Sources = sources.filter((s) => s.mode === "UNLINK_BACKUP_DELETE");
+  const out: Doc = {
+    at: ctx.now(),
+    sourceRunId: latest._id,
+    sourceRunIds: sourceIds,
+    mode: mode3Sources.length ? "UNLINK_BACKUP_DELETE" : latest.mode,
+    modes: sources.map((s) => s.mode),
+    collections: {},
+    backfill: {},
+  };
+  let anyManifest = false;
+  let allVerified = true;
+  let missingVerifiedManifest = false;
   let conflicts = 0;
-  if (manifest) {
+  for (const src of mode3Sources) {
+    const manifest = await manifestFor(ctx, src._id);
+    if (!manifest) {
+      if (src.verifiedAt) missingVerifiedManifest = true;
+      continue;
+    }
+    anyManifest = true;
+    if (!manifest.verified) allVerified = false;
     for (const { collection } of orderedCollections(manifest)) {
-      const bkCol = ctx.backup.collection(backupCollectionName(source._id, collection));
-      const c = { backup: 0, toRestore: 0, alreadyPresent: 0, conflicts: 0 };
+      const bkCol = ctx.backup.collection(backupCollectionName(src._id, collection));
+      const c = (out.collections[collection] ??= { backup: 0, toRestore: 0, alreadyPresent: 0, conflicts: 0 });
       let last: unknown;
       for (;;) {
         const bk = await bkCol.find(last === undefined ? {} : { _id: { $gt: last } }, RAW_READ).sort({ _id: 1 }).limit(KS.BATCH_SIZE).toArray();
@@ -59,30 +82,36 @@ export async function computeRestoreDryRun(ctx: KsContext, source: Run, options:
           const l = liveMap.get(idKey(b._id));
           if (l) {
             if (docHash(l).equals(docHash(b))) c.alreadyPresent++;
-            else c.conflicts++;
+            else {
+              c.conflicts++;
+              conflicts++;
+            }
           } else if (key && b[key] != null && (await ctx.crm.collection(collection).countDocuments({ [key]: b[key] }))) {
             c.conflicts++;
+            conflicts++;
           } else c.toRestore++;
         }
         if (bk.length < KS.BATCH_SIZE) break;
       }
-      conflicts += c.conflicts;
-      out.collections[collection] = c;
     }
   }
+  out.backupFound = mode3Sources.length > 0 && anyManifest && !missingVerifiedManifest;
+  out.backupVerified = mode3Sources.length > 0 && anyManifest && allVerified && !missingVerifiedManifest;
   out.conflicts = conflicts;
-  out.tombstonesToClear = await ctx.crm.collection(KS_COLL.tombstones).countDocuments({ runId: source._id });
+  out.tombstonesToClear = await ctx.crm.collection(KS_COLL.tombstones).countDocuments({ runId: { $in: sourceIds } });
+  const allColls = [...new Set(sources.flatMap((s) => s.collections ?? []))];
   let hidden = 0;
   let detached = 0;
-  for (const coll of source.collections ?? []) {
-    hidden += await ctx.crm.collection(coll).countDocuments({ "ksHidden.runId": source._id });
-    detached += await ctx.crm.collection(coll).countDocuments({ "ksDetached.runId": source._id });
+  for (const coll of allColls) {
+    hidden += await ctx.crm.collection(coll).countDocuments({ "ksHidden.runId": { $in: sourceIds } });
+    detached += await ctx.crm.collection(coll).countDocuments({ "ksDetached.runId": { $in: sourceIds } });
   }
   out.toUnhide = hidden;
   out.toUndetach = detached;
-  for (const l of source.links) {
+  const allLinks = [...new Set(sources.flatMap((s) => s.links))];
+  for (const l of allLinks) {
     if (l === "crm.ads_leads_pull") {
-      const cursor = (await currentAdsCursor(ctx)) ?? (source.checkpoints?.[l]?.cursor ? new Date(source.checkpoints[l].cursor) : null);
+      const cursor = (await currentAdsCursor(ctx)) ?? (earliest.checkpoints?.[l]?.cursor ? new Date(earliest.checkpoints[l].cursor) : null);
       let pending: number | string = "unknown (source unreachable)";
       try {
         pending = ctx.socialLeads ? await ctx.socialLeads.collection("leads").countDocuments(cursor ? { updatedAt: { $gt: cursor } } : {}) : pending;
@@ -92,9 +121,9 @@ export async function computeRestoreDryRun(ctx: KsContext, source: Run, options:
       out.backfill[l] = { kind: "pull from saved cursor", cursor, pending };
     } else if (l === "crm.leads_capture_extraction") {
       let pending: number | string = "not counted";
-      if (options.autoBackfillExtraction && source.pausedAt) {
+      if (options.autoBackfillExtraction && earliest.pausedAt) {
         try {
-          pending = ctx.leadsCapture ? await ctx.leadsCapture.collection("leads").countDocuments({ createdAt: { $gte: new Date(source.pausedAt) } }) : pending;
+          pending = ctx.leadsCapture ? await ctx.leadsCapture.collection("leads").countDocuments({ createdAt: { $gte: new Date(earliest.pausedAt) } }) : pending;
         } catch {
           pending = "unknown (source unreachable)";
         }
@@ -115,90 +144,107 @@ export async function computeRestoreDryRun(ctx: KsContext, source: Run, options:
 
 const restoringData: StepExecutor = async (env) => {
   const { ctx, run } = env;
-  const source = await sourceRun(ctx, run);
+  const sources = await resolveRestoreSources(ctx, run);
+  const sourceIds = sources.map((s) => s._id);
   for (const l of run.links) await updateLink(ctx, l, { actualState: "restoring" });
-  if (source.mode !== "UNLINK_BACKUP_DELETE") return { status: "done", counts: { note: "no data to restore in this mode" } };
-  const manifest = await manifestFor(ctx, source._id);
-  if (!manifest) {
+  const mode3Sources = sources.filter((s) => s.mode === "UNLINK_BACKUP_DELETE");
+  if (!mode3Sources.length) return { status: "done", counts: { note: "no data to restore in this mode" } };
+
+  const manifests: { src: Run; manifest: Doc }[] = [];
+  for (const src of [...mode3Sources].reverse()) {
+    const manifest = await manifestFor(ctx, src._id);
+    if (manifest) manifests.push({ src, manifest });
+  }
+  if (!manifests.length) {
     // Kill failed before any backup existed: nothing was deleted.
     return { status: "done", counts: { note: "no backup manifest: nothing was deleted" } };
   }
+
   const counts: Doc = {};
   const conflicts: Doc[] = [...(run.conflicts ?? [])];
   const done: Doc = { ...(run.progress?.restored ?? {}) };
   const conflictKeys = new Set(conflicts.map((c) => `${c.collection}|${c.id}`));
-  for (const { collection } of orderedCollections(manifest)) {
-    if (done[collection]) {
-      counts[collection] = done[collection];
-      continue;
-    }
-    const bkCol = ctx.backup.collection(backupCollectionName(source._id, collection));
-    const c = { restored: 0, alreadyPresent: 0, conflicts: 0 };
-    let last: unknown;
-    for (;;) {
-      const bk = await bkCol.find(last === undefined ? {} : { _id: { $gt: last } }, RAW_READ).sort({ _id: 1 }).limit(KS.BATCH_SIZE).toArray();
-      if (!bk.length) break;
-      last = bk[bk.length - 1]._id;
-      const ids = bk.map((d) => d._id);
-      const liveBefore = new Map((await ctx.crm.collection(collection).find({ _id: { $in: ids } }, RAW_READ).toArray()).map((d) => [idKey(d._id), d]));
-      const candidates = bk.filter((b) => !liveBefore.has(idKey(b._id)));
-      if (candidates.length && !manifest.verified) {
-        throw new KsError("NOT_VERIFIED", "backup was never verified and some records are missing live: manual review needed");
+
+  for (const { src, manifest } of manifests) {
+    for (const { collection } of orderedCollections(manifest)) {
+      const progKey = manifests.length === 1 ? collection : `${src._id}:${collection}`;
+      if (done[progKey]) {
+        counts[collection] = done[progKey];
+        continue;
       }
-      // Idempotent upsert-by-_id: insert only what is missing; never overwrite a live record.
-      await insertManyIgnoreDup(ctx.crm.collection(collection), candidates);
-      fault(ctx, "batch:RESTORING_DATA");
-      const liveAfter = new Map((await ctx.crm.collection(collection).find({ _id: { $in: ids } }, RAW_READ).toArray()).map((d) => [idKey(d._id), d]));
-      for (const b of bk) {
-        const k = idKey(b._id);
-        const l = liveAfter.get(k);
-        const same = l && docHash(l).equals(docHash(b));
-        if (same) {
-          if (liveBefore.has(k)) c.alreadyPresent++;
-          else c.restored++;
-          continue;
+      const bkCol = ctx.backup.collection(backupCollectionName(src._id, collection));
+      const c = { restored: 0, alreadyPresent: 0, conflicts: 0 };
+      let last: unknown;
+      for (;;) {
+        const bk = await bkCol.find(last === undefined ? {} : { _id: { $gt: last } }, RAW_READ).sort({ _id: 1 }).limit(KS.BATCH_SIZE).toArray();
+        if (!bk.length) break;
+        last = bk[bk.length - 1]._id;
+        const ids = bk.map((d) => d._id);
+        const liveBefore = new Map((await ctx.crm.collection(collection).find({ _id: { $in: ids } }, RAW_READ).toArray()).map((d) => [idKey(d._id), d]));
+        const candidates = bk.filter((b) => !liveBefore.has(idKey(b._id)));
+        if (candidates.length && !manifest.verified) {
+          throw new KsError("NOT_VERIFIED", "backup was never verified and some records are missing live: manual review needed");
         }
-        c.conflicts++;
-        if (!conflictKeys.has(`${collection}|${k}`) && conflicts.length < KS.MAX_CONFLICTS_LOGGED) {
-          conflictKeys.add(`${collection}|${k}`);
-          conflicts.push({
-            collection,
-            id: k,
-            reason: l ? "live record differs from backup (edited or re-created while killed): kept live" : "unique key collision: a record with the same source key was re-created; kept live",
-          });
+        // Idempotent upsert-by-_id: insert only what is missing; never overwrite a live record.
+        await insertManyIgnoreDup(ctx.crm.collection(collection), candidates);
+        fault(ctx, "batch:RESTORING_DATA");
+        const liveAfter = new Map((await ctx.crm.collection(collection).find({ _id: { $in: ids } }, RAW_READ).toArray()).map((d) => [idKey(d._id), d]));
+        for (const b of bk) {
+          const k = idKey(b._id);
+          const l = liveAfter.get(k);
+          const same = l && docHash(l).equals(docHash(b));
+          if (same) {
+            if (liveBefore.has(k)) c.alreadyPresent++;
+            else c.restored++;
+            continue;
+          }
+          c.conflicts++;
+          if (!conflictKeys.has(`${collection}|${k}`) && conflicts.length < KS.MAX_CONFLICTS_LOGGED) {
+            conflictKeys.add(`${collection}|${k}`);
+            conflicts.push({
+              collection,
+              id: k,
+              reason: l ? "live record differs from backup (edited or re-created while killed): kept live" : "unique key collision: a record with the same source key was re-created; kept live",
+            });
+          }
         }
+        await env.beat();
+        if (bk.length < KS.BATCH_SIZE) break;
       }
-      await env.beat();
-      if (bk.length < KS.BATCH_SIZE) break;
+      done[progKey] = c;
+      const prev = counts[collection] as { restored: number; alreadyPresent: number; conflicts: number } | undefined;
+      counts[collection] = prev
+        ? { restored: prev.restored + c.restored, alreadyPresent: prev.alreadyPresent + c.alreadyPresent, conflicts: prev.conflicts + c.conflicts }
+        : c;
+      await ctx.crm.collection(KS_COLL.runs).updateOne({ _id: run._id }, { $set: { conflicts, updatedAt: ctx.now() } });
+      await env.saveProgress({ restored: done });
     }
-    done[collection] = c;
-    counts[collection] = c;
-    await ctx.crm.collection(KS_COLL.runs).updateOne({ _id: run._id }, { $set: { conflicts, updatedAt: ctx.now() } });
-    await env.saveProgress({ restored: done });
+
+    // Verify the restore: every backup doc is live and identical, except logged conflicts.
+    for (const { collection } of orderedCollections(manifest)) {
+      const bkCol = ctx.backup.collection(backupCollectionName(src._id, collection));
+      const a = new Checksum();
+      const b = new Checksum();
+      let last: unknown;
+      for (;;) {
+        const bk = await bkCol.find(last === undefined ? {} : { _id: { $gt: last } }, RAW_READ).sort({ _id: 1 }).limit(KS.BATCH_SIZE).toArray();
+        if (!bk.length) break;
+        last = bk[bk.length - 1]._id;
+        const keep = bk.filter((d) => !conflictKeys.has(`${collection}|${idKey(d._id)}`));
+        for (const d of keep) b.add(d);
+        const live = await ctx.crm.collection(collection).find({ _id: { $in: keep.map((d) => d._id) } }, RAW_READ).toArray();
+        for (const d of live) a.add(d);
+        if (bk.length < KS.BATCH_SIZE) break;
+      }
+      if (a.count !== b.count || a.hex !== b.hex) {
+        throw new KsError("RESTORE_VERIFY_FAILED", `${collection}: restored data does not match the backup`);
+      }
+    }
+    await ctx.backup.collection(BK_COLL.manifests).updateOne({ _id: src._id }, { $set: { restoredAt: ctx.now(), restoredBy: run._id } });
   }
 
-  // Verify the restore: every backup doc is live and identical, except logged conflicts.
-  for (const { collection } of orderedCollections(manifest)) {
-    const bkCol = ctx.backup.collection(backupCollectionName(source._id, collection));
-    const a = new Checksum();
-    const b = new Checksum();
-    let last: unknown;
-    for (;;) {
-      const bk = await bkCol.find(last === undefined ? {} : { _id: { $gt: last } }, RAW_READ).sort({ _id: 1 }).limit(KS.BATCH_SIZE).toArray();
-      if (!bk.length) break;
-      last = bk[bk.length - 1]._id;
-      const keep = bk.filter((d) => !conflictKeys.has(`${collection}|${idKey(d._id)}`));
-      for (const d of keep) b.add(d);
-      const live = await ctx.crm.collection(collection).find({ _id: { $in: keep.map((d) => d._id) } }, RAW_READ).toArray();
-      for (const d of live) a.add(d);
-      if (bk.length < KS.BATCH_SIZE) break;
-    }
-    if (a.count !== b.count || a.hex !== b.hex) {
-      throw new KsError("RESTORE_VERIFY_FAILED", `${collection}: restored data does not match the backup`);
-    }
-  }
-  const cleared = await clearTombstones(ctx, source._id); // only after a verified restore
-  await ctx.backup.collection(BK_COLL.manifests).updateOne({ _id: source._id }, { $set: { restoredAt: ctx.now(), restoredBy: run._id } });
+  let cleared = 0;
+  for (const sid of sourceIds) cleared += await clearTombstones(ctx, sid); // only after a verified restore
   await ctx.crm.collection(KS_COLL.runs).updateOne({ _id: run._id }, { $set: { verifiedAt: ctx.now() } });
   return { status: "done", counts: { ...counts, conflicts: conflicts.length, tombstonesCleared: cleared } };
 };
@@ -233,8 +279,9 @@ const relinkCheck: StepExecutor = async ({ ctx, run }) => {
 
 async function adsLoop(env: StepEnv, untilLagMs: number | null): Promise<Doc> {
   const { ctx, run } = env;
-  const source = await sourceRun(ctx, run);
-  let cursor = (await currentAdsCursor(ctx)) ?? (source.checkpoints?.["crm.ads_leads_pull"]?.cursor ? new Date(source.checkpoints["crm.ads_leads_pull"].cursor) : null);
+  const sources = await resolveRestoreSources(ctx, run);
+  const earliest = sources[0];
+  let cursor = (await currentAdsCursor(ctx)) ?? (earliest.checkpoints?.["crm.ads_leads_pull"]?.cursor ? new Date(earliest.checkpoints["crm.ads_leads_pull"].cursor) : null);
   const tot = { batches: 0, pulled: 0, inserted: 0, updated: 0, skippedTombstoned: 0 };
   for (let i = 0; i < KS.BACKFILL_MAX_LOOPS; i++) {
     const r = await backfillAdsBatch(ctx, run._id, cursor);
@@ -261,9 +308,10 @@ const backfilling: StepExecutor = async (env) => {
   if (run.links.includes("crm.ads_leads_pull")) counts["crm.ads_leads_pull"] = await adsLoop(env, null);
   if (run.links.includes("crm.leads_capture_extraction")) {
     if (run.options.autoBackfillExtraction) {
-      const source = await sourceRun(ctx, run);
+      const sources = await resolveRestoreSources(ctx, run);
+      const earliest = sources[0];
       if (!run.progress?.extractionBackfilled) {
-        counts["crm.leads_capture_extraction"] = await backfillExtraction(ctx, run._id, new Date(source.pausedAt ?? ctx.now()));
+        counts["crm.leads_capture_extraction"] = await backfillExtraction(ctx, run._id, new Date(earliest.pausedAt ?? ctx.now()));
         await env.saveProgress({ extractionBackfilled: true });
       }
     } else counts["crm.leads_capture_extraction"] = { note: "button re-enabled at go-live; RMs extract on demand" };
@@ -295,12 +343,14 @@ const goingLive: StepExecutor = async ({ ctx, run }) => {
 };
 
 const unhiding: StepExecutor = async ({ ctx, run }) => {
-  const source = await sourceRun(ctx, run);
+  const sources = await resolveRestoreSources(ctx, run);
+  const sourceIds = sources.map((s) => s._id);
+  const colls = [...new Set([...(run.collections ?? []), ...sources.flatMap((s) => s.collections ?? [])])];
   let unhidden = 0;
   let undetached = 0;
-  for (const coll of source.collections ?? []) {
-    const a = await ctx.crm.collection(coll).updateMany({ "ksHidden.runId": source._id }, { $unset: { ksHidden: "" } });
-    const b = await ctx.crm.collection(coll).updateMany({ "ksDetached.runId": source._id }, { $unset: { ksDetached: "" } });
+  for (const coll of colls) {
+    const a = await ctx.crm.collection(coll).updateMany({ "ksHidden.runId": { $in: sourceIds } }, { $unset: { ksHidden: "" } });
+    const b = await ctx.crm.collection(coll).updateMany({ "ksDetached.runId": { $in: sourceIds } }, { $unset: { ksDetached: "" } });
     unhidden += a?.modifiedCount ?? 0;
     undetached += b?.modifiedCount ?? 0;
     fault(ctx, "batch:UNHIDING");
@@ -321,8 +371,9 @@ export async function finalizeRestore(ctx: KsContext, run: Run): Promise<void> {
   for (const l of run.links) {
     await updateLink(ctx, l, { mode: null, lastError: null, ...(SHEET_LINKS.includes(l) ? {} : { actualState: "active" }) });
   }
-  if (run.sourceRunId) {
-    await ctx.crm.collection(KS_COLL.runs).updateOne({ _id: run.sourceRunId }, { $set: { restoredBy: run._id, updatedAt: ctx.now() } });
+  const sourceIds = run.sourceRunIds?.length ? run.sourceRunIds : run.sourceRunId ? [run.sourceRunId] : [];
+  if (sourceIds.length) {
+    await ctx.crm.collection(KS_COLL.runs).updateMany({ _id: { $in: sourceIds } }, { $set: { restoredBy: run._id, updatedAt: ctx.now() } });
   }
   await releaseRunLocks(ctx, run);
 }

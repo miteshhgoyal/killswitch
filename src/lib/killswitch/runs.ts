@@ -18,7 +18,7 @@ import { KsError, type Doc, type KsContext } from "./context";
 import { audit } from "./audit";
 import { computeDryRun, countDrift } from "./dryrun";
 import { acquireLocks, getLink, isLinkId, releaseLock, updateLink } from "./links";
-import { computeRestoreDryRun } from "./restore";
+import { computeRestoreDryRun, resolveRestoreSources } from "./restore";
 import { enqueueJob } from "./runner";
 import { CANCELLABLE, KILL_STEPS, RESTORE_STEPS, TERMINAL, type Run, type StepRec } from "./types";
 
@@ -151,8 +151,8 @@ export async function refreshDryRun(ctx: KsContext, runId: string, by: string): 
     const dryRun = await computeDryRun(ctx, run.links, run.mode, run.options);
     await saveRun(ctx, runId, { dryRun, state: "DRY_RUN_DONE" });
   } else {
-    const source = await mustGetRun(ctx, run.sourceRunId!);
-    const restoreDryRun = await computeRestoreDryRun(ctx, source, run.options);
+    const sources = await resolveRestoreSources(ctx, run);
+    const restoreDryRun = await computeRestoreDryRun(ctx, sources, run.options);
     await saveRun(ctx, runId, { restoreDryRun, state: "DRY_RUN_DONE" });
   }
   await audit(ctx, { actor: by, action: `${run.type.toLowerCase()}.dry_run`, runId });
@@ -263,6 +263,25 @@ export async function resumeRun(ctx: KsContext, runId: string, by: string): Prom
   return mustGetRun(ctx, runId);
 }
 
+export function modeLevel(mode: Mode): number {
+  if (mode === "UNLINK_ONLY") return 1;
+  if (mode === "UNLINK_MASK") return 2;
+  return 3;
+}
+
+/** Finished/cancelled kill runs that paused flows and have not been restored yet (oldest -> newest). */
+export async function listUnrestoredKills(ctx: KsContext): Promise<Run[]> {
+  return (await runsCol(ctx)
+    .find({
+      type: "KILL",
+      pausedAt: { $ne: null },
+      state: { $in: ["DONE", "CANCELLED"] },
+      restoredBy: null,
+    })
+    .sort({ createdAt: 1 })
+    .toArray()) as Run[];
+}
+
 export async function validateRestoreSource(ctx: KsContext, sourceRunId: string): Promise<Run> {
   const source = await mustGetRun(ctx, sourceRunId);
   if (source.type !== "KILL") throw new KsError("BAD_SOURCE", "pick a kill run to restore");
@@ -277,35 +296,59 @@ export async function validateRestoreSource(ctx: KsContext, sourceRunId: string)
   return source;
 }
 
-/** Restore (or Roll back): creates a RESTORE run for a kill run + its dry run. Safe to click twice. */
+async function gatherRestoreSources(ctx: KsContext, input: { sourceRunId?: string; sourceRunIds?: string[] }): Promise<Run[]> {
+  if (input.sourceRunIds?.length) {
+    const out: Run[] = [];
+    for (const id of input.sourceRunIds) out.push(await validateRestoreSource(ctx, id));
+    return out.sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
+  }
+  if (input.sourceRunId) {
+    const source = await validateRestoreSource(ctx, input.sourceRunId);
+    const earlier = (await listUnrestoredKills(ctx)).filter(
+      (r) => r._id !== source._id && +new Date(r.createdAt) <= +new Date(source.createdAt)
+    );
+    return [...earlier, source].sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
+  }
+  const all = await listUnrestoredKills(ctx);
+  if (!all.length) throw new KsError("NOTHING_TO_RESTORE", "no unrestored kill runs to restore", 404);
+  return all;
+}
+
+/** Restore (or Roll back): creates a RESTORE run for one or all unrestored kill runs + its dry run. Safe to click twice. */
 export async function requestRestore(
   ctx: KsContext,
-  input: { sourceRunId: string; options?: Partial<RunOptions>; by: string }
+  input: { sourceRunId?: string; sourceRunIds?: string[]; options?: Partial<RunOptions>; by: string }
 ): Promise<Run> {
-  const source = await mustGetRun(ctx, input.sourceRunId);
-  if (source.type !== "KILL") throw new KsError("BAD_SOURCE", "pick a kill run to restore");
-  if (!source.pausedAt) throw new KsError("BAD_SOURCE", "this run never paused anything: nothing to restore");
-  if (!["DONE", "FAILED", "CANCELLED", "ROLLING_BACK"].includes(source.state)) {
-    throw new KsError("BAD_SOURCE", `kill run is still ${source.state}`, 409);
-  }
+  const sources = await gatherRestoreSources(ctx, input);
+  const sourceIds = sources.map((s) => s._id);
+  const primarySource = sources[sources.length - 1];
+
   const existing = (await runsCol(ctx)
-    .find({ type: "RESTORE", sourceRunId: source._id, state: { $nin: ["DONE", "FAILED", "CANCELLED"] } })
+    .find({
+      type: "RESTORE",
+      $or: [{ sourceRunId: { $in: sourceIds } }, { sourceRunIds: { $in: sourceIds } }],
+      state: { $nin: ["DONE", "FAILED", "CANCELLED"] },
+    })
     .limit(1)
     .toArray()) as Run[];
   if (existing[0]) return existing[0];
-  if (source.restoredBy) {
-    const prev = await getRun(ctx, source.restoredBy);
-    if (prev?.state === "DONE") throw new KsError("ALREADY_RESTORED", "this run was already restored", 409);
-  }
-  const options = normalizeOptions({ ...source.options, ...(input.options ?? {}) });
+
+  const mode: Mode = sources.some((s) => s.mode === "UNLINK_BACKUP_DELETE")
+    ? "UNLINK_BACKUP_DELETE"
+    : sources.some((s) => s.mode === "UNLINK_MASK")
+      ? "UNLINK_MASK"
+      : "UNLINK_ONLY";
+  const links = LINK_IDS.filter((l) => sources.some((s) => s.links.includes(l)));
+  const collections = [...new Set(sources.flatMap((s) => s.collections ?? []))];
+  const options = normalizeOptions({ ...primarySource.options, ...(input.options ?? {}) });
   const now = ctx.now();
   const id = newRunId(now);
   const run: Run = {
     _id: id,
     code: id.slice(-6).toUpperCase(),
     type: "RESTORE",
-    mode: source.mode,
-    links: source.links,
+    mode,
+    links,
     options,
     state: "REQUESTED",
     steps: stepsFor(RESTORE_STEPS),
@@ -315,20 +358,21 @@ export async function requestRestore(
     requestedBy: input.by,
     createdAt: now,
     updatedAt: now,
-    sourceRunId: source._id,
+    sourceRunId: primarySource._id,
+    sourceRunIds: sourceIds,
     pausedAt: null,
     failedAtState: null,
     error: null,
     checkpoints: null,
-    collections: source.collections ?? [],
+    collections,
     progress: {},
     conflicts: [],
     restoredBy: null,
     verifiedAt: null,
   };
   await runsCol(ctx).insertOne(run);
-  await audit(ctx, { actor: input.by, action: "restore.requested", runId: id, linkIds: run.links, details: { sourceRunId: source._id } });
-  const restoreDryRun = await computeRestoreDryRun(ctx, source, options);
+  await audit(ctx, { actor: input.by, action: "restore.requested", runId: id, linkIds: run.links, details: { sourceRunId: primarySource._id, sourceRunIds: sourceIds } });
+  const restoreDryRun = await computeRestoreDryRun(ctx, sources, options);
   await saveRun(ctx, id, { restoreDryRun, state: "DRY_RUN_DONE" });
   return (await getRun(ctx, id))!;
 }
@@ -341,6 +385,15 @@ export async function requestRestore(
  */
 export async function applyKill(ctx: KsContext, input: { mode: Mode; by: string }): Promise<Run> {
   if (!MODES.includes(input.mode)) throw new KsError("BAD_MODE", "invalid mode");
+  const unrestored = await listUnrestoredKills(ctx);
+  const maxLevel = unrestored.reduce((m, r) => Math.max(m, modeLevel(r.mode)), 0);
+  if (maxLevel >= modeLevel(input.mode)) {
+    throw new KsError(
+      "MODE_ALREADY_APPLIED",
+      maxLevel >= 3 ? "all 3 kill levels are already applied; restore first" : `mode ${modeLevel(input.mode)} is already active; pick a higher mode or restore first`,
+      409
+    );
+  }
   assertDestructiveAllowed(ctx, { type: "KILL", mode: input.mode });
   if (input.mode === "UNLINK_BACKUP_DELETE") {
     await assertBackupHealthy(ctx);
@@ -367,31 +420,39 @@ export async function applyKill(ctx: KsContext, input: { mode: Mode; by: string 
 }
 
 /**
- * One-step restore: validates the source kill run, enforces every engine guard
- * (destructive flag, backup separation, backup health/verification, locks),
- * runs the restore dry run internally, supplies the confirmation phrase, and
- * confirms in one call. Refuses with nothing changed if any check fails.
+ * One-step restore: validates one or all unrestored kill runs, enforces every
+ * engine guard (destructive flag, backup separation, backup health/verification,
+ * locks), runs the restore dry run internally, supplies the confirmation phrase,
+ * and confirms in one call. Refuses with nothing changed if any check fails.
  */
-export async function applyRestore(ctx: KsContext, input: { sourceRunId: string; by: string }): Promise<Run> {
-  const source = await validateRestoreSource(ctx, input.sourceRunId);
-  assertDestructiveAllowed(ctx, { type: "RESTORE", mode: source.mode });
-  if (source.mode === "UNLINK_BACKUP_DELETE") {
+export async function applyRestore(ctx: KsContext, input: { sourceRunId?: string; by: string }): Promise<Run> {
+  const sources = await gatherRestoreSources(ctx, { sourceRunId: input.sourceRunId });
+  const sourceIds = sources.map((s) => s._id);
+  const primarySource = sources[sources.length - 1];
+  assertDestructiveAllowed(ctx, { type: "RESTORE", mode: primarySource.mode });
+  if (sources.some((s) => s.mode === "UNLINK_BACKUP_DELETE")) {
     await assertBackupHealthy(ctx);
   }
-  for (const l of source.links) {
+  const allLinks = LINK_IDS.filter((l) => sources.some((s) => s.links.includes(l)));
+  for (const l of allLinks) {
     const link = await getLink(ctx, l);
-    if (link?.lock && link.lock.runId !== source._id) {
+    if (link?.lock && !sourceIds.includes(link.lock.runId)) {
       throw new KsError("LINK_BUSY", `${l} is locked by run ${link.lock.runId}`, 409);
     }
   }
   const existingActive = (await runsCol(ctx)
-    .find({ type: "RESTORE", sourceRunId: source._id, state: { $nin: ["DONE", "FAILED", "CANCELLED"] } })
+    .find({
+      type: "RESTORE",
+      $or: [{ sourceRunId: { $in: sourceIds } }, { sourceRunIds: { $in: sourceIds } }],
+      state: { $nin: ["DONE", "FAILED", "CANCELLED"] },
+    })
     .limit(1)
     .toArray()) as Run[];
-  const run = await requestRestore(ctx, { sourceRunId: source._id, by: input.by });
+  const run = await requestRestore(ctx, { sourceRunIds: sourceIds, by: input.by });
   const createdHere = existingActive.length === 0;
   try {
-    if (source.mode === "UNLINK_BACKUP_DELETE" && source.verifiedAt && (!run.restoreDryRun?.backupFound || !run.restoreDryRun?.backupVerified)) {
+    const hasVerifiedMode3 = sources.some((s) => s.mode === "UNLINK_BACKUP_DELETE" && s.verifiedAt != null);
+    if (hasVerifiedMode3 && (!run.restoreDryRun?.backupFound || !run.restoreDryRun?.backupVerified)) {
       throw new KsError("BACKUP_UNHEALTHY", "backup manifest missing or unverified: restore refused", 409);
     }
     const res = await confirmRun(ctx, run._id, {

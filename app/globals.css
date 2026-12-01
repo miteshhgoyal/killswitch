@@ -39,11 +39,6 @@
   --danger: #DC2626;
   --warning: #D97706;
 
-  /* Gradients */
-  --grad-logo: linear-gradient(135deg, #A855F7, #7C3AED);
-  --grad-hero: linear-gradient(180deg, rgba(8, 11, 17, 0.70), rgba(8, 11, 17, 0.40));
-  --grad-light-glow: radial-gradient(circle at top right, #F5F3FF, #F8FAFC);
-
   /* Radii */
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -140,37 +135,6 @@ body {
   color: var(--text-dark);
   background-color: var(--light-bg);
   -webkit-font-smoothing: antialiased;
-}
-
-/* Simple Admin Headline Highlight Pattern: last 2-3 words in primary purple */
-.osa-hl span.osa-hl-accent {
-  color: var(--primary);
-}
-
-/* Button with Arrow micro-interaction */
-.osa-btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  font-weight: 600;
-  font-size: 14px;
-  padding: 12px 18px;
-  border-radius: 8px;
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: var(--shadow-button);
-  transition: background-color 200ms ease, transform 150ms ease, filter 200ms ease;
-  cursor: pointer;
-}
-.osa-btn-primary:hover {
-  background-color: var(--primary-bright);
-}
-.osa-btn-primary:hover .osa-btn-arrow {
-  transform: translateX(3px);
-}
-.osa-btn-arrow {
-  transition: transform 200ms ease;
 }
 
 /* Reduced motion preference */

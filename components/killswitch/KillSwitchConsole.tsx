@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Download, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { Badge, Button, Card, PageHeader } from "@/components/admin/AdminPrimitives";
 import { useToast } from "@/components/admin/Toast";
 
@@ -33,6 +33,7 @@ type RunView = {
   restoreDryRun: any;
   createdAt: string;
   sourceRunId: string | null;
+  sourceRunIds?: string[];
   pausedAt: string | null;
   failedAtState: string | null;
   error: string | null;
@@ -44,19 +45,33 @@ type RunView = {
 type Status = { allowDestructive: boolean; backupSeparateError: string | null; links: LinkRow[]; runs: RunView[] };
 
 const MODES = [
-  { id: "UNLINK_ONLY", label: "1. Unlink only", help: "Stop all 4 inbound flows. Keep all data. Save checkpoints so Restore can backfill." },
+  {
+    id: "UNLINK_ONLY",
+    level: 1,
+    label: "1. Unlink only",
+    help: "Stop all 4 inbound flows. Keep all data. Save checkpoints so Restore can backfill.",
+  },
   {
     id: "UNLINK_MASK",
+    level: 2,
     label: "2. Unlink + hide",
     help: "Stop all 4 flows and hide leads + their calls/messages/children with ksHidden (except member-shared calls/messages, old-CRM, and seeds).",
   },
   {
     id: "UNLINK_BACKUP_DELETE",
+    level: 3,
     label: "3. Unlink + backup + delete",
     help: "Stop all 4 flows, verify a backup in the separate backup DB, delete leads + children (except member-shared, old-CRM, seeds), and write tombstones.",
   },
 ] as const;
 
+type ModeId = (typeof MODES)[number]["id"];
+const MODE_LEVEL: Record<string, number> = { UNLINK_ONLY: 1, UNLINK_MASK: 2, UNLINK_BACKUP_DELETE: 3 };
+const MODE_LABEL: Record<string, string> = {
+  UNLINK_ONLY: "1. Unlink only",
+  UNLINK_MASK: "2. Unlink + hide",
+  UNLINK_BACKUP_DELETE: "3. Unlink + backup + delete",
+};
 const TERMINAL_STATES = new Set(["DONE", "FAILED", "CANCELLED", "ROLLING_BACK"]);
 
 function ago(ms: number | null): string {
@@ -97,10 +112,11 @@ export function KillSwitchConsole() {
   const [status, setStatus] = useState<Status | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [mode, setMode] = useState<(typeof MODES)[number]["id"]>("UNLINK_ONLY");
+  const [mode, setMode] = useState<ModeId>("UNLINK_ONLY");
   const [killPreview, setKillPreview] = useState<{ mode: string; dryRun: any } | null>(null);
-  const [restorePreview, setRestorePreview] = useState<{ sourceRunId: string; restoreDryRun: any } | null>(null);
+  const [restorePreview, setRestorePreview] = useState<{ key: string; restoreDryRun: any } | null>(null);
   const [busy, setBusy] = useState(false);
+  const lastTickRef = useRef(0);
 
   const redirectIfUnauthorized = useCallback(
     (e: any) => {
@@ -115,47 +131,78 @@ export function KillSwitchConsole() {
 
   const refresh = useCallback(async () => {
     try {
-      const s = await api("/api/admin/killswitch/status");
+      const s: Status = await api("/api/admin/killswitch/status");
       setStatus(s);
       setLoadError(null);
+      const running = s.runs.some((r) => !TERMINAL_STATES.has(r.state));
+      if (running && Date.now() - lastTickRef.current >= 2000) {
+        lastTickRef.current = Date.now();
+        api("/api/admin/killswitch/tick", { method: "POST", body: "{}" }).catch(() => {});
+      }
     } catch (e) {
       if (redirectIfUnauthorized(e)) return;
       setLoadError((e as Error).message);
     }
   }, [redirectIfUnauthorized]);
 
+  const activeRun = useMemo(() => status?.runs.find((r) => !TERMINAL_STATES.has(r.state)) ?? null, [status]);
+
   useEffect(() => {
     refresh();
-    const t = setInterval(refresh, 2000);
+    const t = setInterval(refresh, activeRun ? 1000 : 3000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [refresh, activeRun]);
 
-  const activeRun = useMemo(() => status?.runs.find((r) => !TERMINAL_STATES.has(r.state)) ?? null, [status]);
   const hasActiveRun = Boolean(activeRun) || Boolean(status?.links.some((l) => l.lock != null));
-  const selected = useMemo(
-    () => status?.runs.find((r) => r.id === selectedId) ?? activeRun ?? null,
-    [status, selectedId, activeRun]
-  );
 
-  const lastUnrestoredKill = useMemo(() => {
-    const latestFinishedKill = status?.runs.find(
-      (r) => r.type === "KILL" && r.pausedAt && ["DONE", "CANCELLED"].includes(r.state)
+  const unrestoredKills = useMemo(() => {
+    const list = (status?.runs ?? []).filter(
+      (r) => r.type === "KILL" && r.pausedAt && ["DONE", "CANCELLED"].includes(r.state) && !r.restoredBy
     );
-    if (!latestFinishedKill || latestFinishedKill.restoredBy) return null;
-    return latestFinishedKill;
+    return [...list].sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
   }, [status]);
 
-  const destructive = mode === "UNLINK_BACKUP_DELETE";
+  const maxKilledLevel = useMemo(
+    () => unrestoredKills.reduce((m, r) => Math.max(m, MODE_LEVEL[r.mode] ?? 0), 0),
+    [unrestoredKills]
+  );
 
-  const killDisabledReason = useMemo(() => {
-    if (hasActiveRun) return "Apply disabled: a run is currently active.";
+  // Automatically pick the next higher available mode when a lower level has already been applied.
+  useEffect(() => {
+    if (maxKilledLevel > 0 && maxKilledLevel < 3 && (MODE_LEVEL[mode] ?? 0) <= maxKilledLevel) {
+      const next = MODES.find((m) => m.level > maxKilledLevel);
+      if (next) {
+        setMode(next.id);
+        setKillPreview(null);
+      }
+    }
+  }, [maxKilledLevel, mode]);
+
+  const latestFailedRun = useMemo(
+    () => (status?.runs[0]?.state === "FAILED" ? status.runs[0] : null),
+    [status]
+  );
+
+  const inspectedRun = useMemo(() => {
+    if (activeRun) return null; // activeRun has its own dedicated card at the top
+    if (selectedId) return status?.runs.find((r) => r.id === selectedId) ?? null;
+    return latestFailedRun;
+  }, [activeRun, selectedId, status, latestFailedRun]);
+
+  const destructive = mode === "UNLINK_BACKUP_DELETE";
+  const restoreKey = unrestoredKills.map((k) => k.id).join(",");
+
+  const killBlockReason = useMemo(() => {
+    if (hasActiveRun) return null; // active card at top already shows progress
+    if (maxKilledLevel >= 3) return "All 3 kill levels are already applied. Use Restore below to restore everything.";
+    if ((MODE_LEVEL[mode] ?? 0) <= maxKilledLevel) return `${MODE_LABEL[mode]} is already applied. Choose a higher mode or restore first.`;
     if (destructive && status && !status.allowDestructive) return "Apply disabled: KILLSWITCH_ALLOW_DESTRUCTIVE is not true.";
     if (destructive && status?.backupSeparateError) return `Apply disabled: ${status.backupSeparateError}`;
     return null;
-  }, [hasActiveRun, destructive, status]);
+  }, [hasActiveRun, maxKilledLevel, mode, destructive, status]);
 
-  const restoreDisabledReason = useMemo(() => {
-    if (hasActiveRun) return "Apply disabled: a run is currently active.";
+  const restoreBlockReason = useMemo(() => {
+    if (hasActiveRun) return null;
     if (status && !status.allowDestructive) return "Apply disabled: KILLSWITCH_ALLOW_DESTRUCTIVE is not true.";
     if (status?.backupSeparateError) return `Apply disabled: ${status.backupSeparateError}`;
     return null;
@@ -165,13 +212,12 @@ export function KillSwitchConsole() {
     setBusy(true);
     try {
       const r = await fn();
-      if (r?.run?.id) setSelectedId(r.run.id);
+      if (r?.run?.id) setSelectedId(null);
       if (ok) showToast(ok, "success");
       await refresh();
       return r;
     } catch (e: any) {
       if (redirectIfUnauthorized(e)) return null;
-      if (e?.body?.run?.id) setSelectedId(e.body.run.id);
       showToast(e.message, "error");
       await refresh();
       return null;
@@ -187,33 +233,31 @@ export function KillSwitchConsole() {
 
   const applyKillNow = async () => {
     const r = await act(() => api("/api/admin/killswitch/runs", { method: "POST", body: JSON.stringify({ mode, apply: true }) }), "Kill started");
-    if (r?.run) setKillPreview(null);
+    if (r?.run) {
+      setKillPreview(null);
+      setRestorePreview(null);
+    }
   };
 
   const previewRestore = async () => {
-    if (!lastUnrestoredKill) return;
-    const r = await act(
-      () => api("/api/admin/killswitch/restore", { method: "POST", body: JSON.stringify({ sourceRunId: lastUnrestoredKill.id, apply: false }) }),
-      "Restore preview ready"
-    );
-    if (r?.restoreDryRun) setRestorePreview({ sourceRunId: lastUnrestoredKill.id, restoreDryRun: r.restoreDryRun });
+    const r = await act(() => api("/api/admin/killswitch/restore", { method: "POST", body: JSON.stringify({ apply: false }) }), "Restore preview ready");
+    if (r?.restoreDryRun) setRestorePreview({ key: restoreKey, restoreDryRun: r.restoreDryRun });
   };
 
   const applyRestoreNow = async () => {
-    if (!lastUnrestoredKill) return;
-    const r = await act(
-      () => api("/api/admin/killswitch/restore", { method: "POST", body: JSON.stringify({ sourceRunId: lastUnrestoredKill.id, apply: true }) }),
-      "Restore started"
-    );
-    if (r?.run) setRestorePreview(null);
+    const r = await act(() => api("/api/admin/killswitch/restore", { method: "POST", body: JSON.stringify({ apply: true }) }), "Restore started");
+    if (r?.run) {
+      setRestorePreview(null);
+      setKillPreview(null);
+    }
   };
 
   const shownKillDryRun = killPreview?.mode === mode ? killPreview.dryRun : null;
-  const shownRestoreDryRun = lastUnrestoredKill && restorePreview?.sourceRunId === lastUnrestoredKill.id ? restorePreview.restoreDryRun : null;
+  const shownRestoreDryRun = restorePreview?.key === restoreKey ? restorePreview.restoreDryRun : null;
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Integration Kill Switch" description="Pause all 4 inbound CRM links, hide or back up and delete their data, and restore in one flow.">
+      <PageHeader title="Integration Kill Switch" description="Pause all 4 inbound CRM links, hide or back up and delete their data, and restore everything in one click.">
         <Button variant="secondary" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={refresh}>
           Refresh
         </Button>
@@ -231,6 +275,8 @@ export function KillSwitchConsole() {
         <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700">{status.backupSeparateError}. Mode 3 and Restore are disabled.</div>
       )}
       {loadError && <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700">Cannot load status: {loadError}</div>}
+
+      {activeRun && <ActiveRunBanner run={activeRun} />}
 
       <Card className="overflow-x-auto p-0">
         <div className="border-b border-slate-200 px-4 py-2.5 text-xs text-slate-500 dark:border-white/10">
@@ -278,41 +324,63 @@ export function KillSwitchConsole() {
           <span className="text-xs text-slate-500">Human-touched leads included · member-shared calls/messages, old-CRM &amp; seeds kept</span>
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
-          {MODES.map((m) => (
-            <label
-              key={m.id}
-              className={`cursor-pointer rounded-lg border p-3 text-xs ${mode === m.id ? "border-primary bg-primary/5" : "border-slate-200 dark:border-white/10"}`}
-            >
-              <input
-                type="radio"
-                name="mode"
-                className="mr-2"
-                checked={mode === m.id}
-                onChange={() => {
-                  setMode(m.id);
-                  setKillPreview(null);
-                }}
-              />
-              <strong>{m.label}</strong>
-              <span className="mt-1 block text-slate-500">{m.help}</span>
-            </label>
-          ))}
+          {MODES.map((m) => {
+            const alreadyApplied = m.level <= maxKilledLevel;
+            return (
+              <label
+                key={m.id}
+                className={`rounded-lg border p-3 text-xs ${
+                  alreadyApplied
+                    ? "cursor-not-allowed border-emerald-500/30 bg-emerald-500/5 opacity-75"
+                    : mode === m.id
+                      ? "cursor-pointer border-primary bg-primary/5"
+                      : "cursor-pointer border-slate-200 dark:border-white/10"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    <input
+                      type="radio"
+                      name="mode"
+                      className="mr-2"
+                      checked={mode === m.id}
+                      disabled={alreadyApplied || hasActiveRun}
+                      onChange={() => {
+                        setMode(m.id);
+                        setKillPreview(null);
+                      }}
+                    />
+                    <strong>{m.label}</strong>
+                  </span>
+                  {alreadyApplied && (
+                    <Badge variant="success">
+                      <CheckCircle2 className="size-3" /> Applied
+                    </Badge>
+                  )}
+                </div>
+                <span className="mt-1 block text-slate-500">{m.help}</span>
+              </label>
+            );
+          })}
         </div>
-        {destructive && (
+        {destructive && !killBlockReason && (
           <div className="flex gap-2 rounded-lg border border-red-500 bg-red-600 p-3 text-xs font-semibold text-white">
             <AlertTriangle className="size-4 shrink-0" />
             Destructive mode: target data is backed up to the separate backup DB, verified, then DELETED from the CRM. Restore brings it back from that backup.
           </div>
         )}
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="secondary" onClick={previewKill} loading={busy} disabled={busy}>
+          <Button variant="secondary" onClick={previewKill} loading={busy} disabled={busy || hasActiveRun || maxKilledLevel >= 3}>
             Preview
           </Button>
-          <Button variant={destructive ? "danger" : "primary"} onClick={applyKillNow} loading={busy} disabled={busy || Boolean(killDisabledReason)}>
+          <Button variant={destructive ? "danger" : "primary"} onClick={applyKillNow} loading={busy} disabled={busy || hasActiveRun || Boolean(killBlockReason)}>
             Apply
           </Button>
+          {hasActiveRun && <span className="text-xs text-slate-500">A job is currently running above — controls unlock when it finishes.</span>}
         </div>
-        {killDisabledReason && <p className="text-xs text-red-600 dark:text-red-400">{killDisabledReason}</p>}
+        {killBlockReason && (
+          <p className={`text-xs ${maxKilledLevel >= 3 ? "text-slate-500" : "text-red-600 dark:text-red-400"}`}>{killBlockReason}</p>
+        )}
 
         {shownKillDryRun && (
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-white/[0.03]">
@@ -321,29 +389,29 @@ export function KillSwitchConsole() {
         )}
       </Card>
 
-      {lastUnrestoredKill && (
-        <Card className="space-y-4">
+      {!hasActiveRun && unrestoredKills.length > 0 && (
+        <Card className="space-y-4 border-primary/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <RotateCcw className="size-4 text-primary" />
-              <h2 className="text-sm font-bold">Restore last kill</h2>
+              <h2 className="text-sm font-bold">Restore all flows &amp; data</h2>
             </div>
             <span className="text-xs text-slate-500">
-              Kill <span className="font-mono">{lastUnrestoredKill.code}</span> · {lastUnrestoredKill.mode} · {when(lastUnrestoredKill.createdAt)}
+              {unrestoredKills.map((k) => `${MODE_LABEL[k.mode] ?? k.mode} (${k.code})`).join(" → ")}
             </span>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Restores any backed-up leads and children, clears tombstones, re-enables all 4 links, backfills missed ads leads, and removes ksHidden flags.
+            Restores all backed-up leads and children, removes all ksHidden flags, clears tombstones, backfills missed ads leads from before the first kill, and re-enables all 4 links in one click.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="secondary" onClick={previewRestore} loading={busy} disabled={busy}>
               Preview
             </Button>
-            <Button variant="primary" onClick={applyRestoreNow} loading={busy} disabled={busy || Boolean(restoreDisabledReason)}>
+            <Button variant="primary" onClick={applyRestoreNow} loading={busy} disabled={busy || Boolean(restoreBlockReason)}>
               Apply
             </Button>
           </div>
-          {restoreDisabledReason && <p className="text-xs text-red-600 dark:text-red-400">{restoreDisabledReason}</p>}
+          {restoreBlockReason && <p className="text-xs text-red-600 dark:text-red-400">{restoreBlockReason}</p>}
           {shownRestoreDryRun && (
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-white/[0.03]">
               <RestoreDryRunSummary rd={shownRestoreDryRun} />
@@ -352,7 +420,7 @@ export function KillSwitchConsole() {
         </Card>
       )}
 
-      {selected && <RunPanel run={selected} busy={busy} act={act} />}
+      {inspectedRun && <RunPanel run={inspectedRun} busy={busy} act={act} />}
 
       <Card className="p-0">
         <h2 className="p-4 text-sm font-bold">Run history</h2>
@@ -371,7 +439,7 @@ export function KillSwitchConsole() {
             {status?.runs.map((r) => (
               <tr
                 key={r.id}
-                className={`cursor-pointer border-b border-slate-100 dark:border-white/5 ${r.id === selected?.id ? "bg-primary/5" : ""}`}
+                className={`cursor-pointer border-b border-slate-100 dark:border-white/5 ${r.id === inspectedRun?.id ? "bg-primary/5" : ""}`}
                 onClick={() => setSelectedId(r.id)}
               >
                 <td className="p-3 font-mono">{r.code}</td>
@@ -394,6 +462,38 @@ export function KillSwitchConsole() {
         </table>
       </Card>
     </div>
+  );
+}
+
+function ActiveRunBanner({ run }: { run: RunView }) {
+  const currentStep = run.steps.find((s) => s.state === "running") ?? run.steps.find((s) => s.state === "pending");
+  return (
+    <Card className="space-y-3 border-primary/40 bg-primary/5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <RefreshCw className="size-4 animate-spin text-primary" />
+          <h2 className="text-sm font-bold">
+            {run.type === "KILL" ? "Kill" : "Restore"} in progress (<span className="font-mono">{run.code}</span>)
+          </h2>
+          <Badge variant="warning">{run.state}</Badge>
+        </div>
+        <span className="text-xs text-slate-500">{MODE_LABEL[run.mode] ?? run.mode}</span>
+      </div>
+      {currentStep?.name === "PAUSING" && (
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          Waiting ~15 seconds for CRM gate caches to expire and active CRM sync locks to finish before snapshotting…
+        </p>
+      )}
+      <ol className="flex flex-wrap gap-2 text-xs">
+        {run.steps.map((s) => (
+          <li key={s.name} className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white/80 px-2 py-1 dark:border-white/10 dark:bg-black/20">
+            <Badge variant={stateVariant(s.state)}>{s.state}</Badge>
+            <span className="font-mono">{s.name}</span>
+          </li>
+        ))}
+      </ol>
+      {run.error && <p className="text-xs text-amber-600">{run.error}</p>}
+    </Card>
   );
 }
 
@@ -467,7 +567,6 @@ function RestoreDryRunSummary({ rd }: { rd: any }) {
 function RunPanel({ run, busy, act }: { run: RunView; busy: boolean; act: (fn: () => Promise<any>, ok: string) => Promise<any> }) {
   const base = `/api/admin/killswitch/runs/${run.id}`;
   const post = (action: string) => api(`${base}/${action}`, { method: "POST", body: "{}" });
-  const destructive = run.type === "RESTORE" || run.mode === "UNLINK_BACKUP_DELETE";
 
   return (
     <Card className="space-y-4">
@@ -484,12 +583,9 @@ function RunPanel({ run, busy, act }: { run: RunView; busy: boolean; act: (fn: (
             <ShieldCheck className="size-3" /> Backup verified
           </Badge>
         ) : run.mode === "UNLINK_BACKUP_DELETE" && run.type === "KILL" ? (
-          <Badge variant="warning">Backup not verified yet: delete not allowed</Badge>
+          <Badge variant="warning">Backup not verified yet</Badge>
         ) : null}
       </div>
-      {destructive && run.type === "KILL" && (
-        <div className="rounded-lg bg-red-600 p-2 text-xs font-semibold text-white">Destructive run: data is deleted only after a verified backup.</div>
-      )}
       {run.error && <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-700">{run.error}</div>}
 
       {run.dryRun && run.type === "KILL" && <DryRunSummary dr={run.dryRun} mode={run.mode} />}

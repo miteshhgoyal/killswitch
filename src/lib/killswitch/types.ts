@@ -29,6 +29,8 @@ export type Run = {
   createdAt: Date;
   updatedAt: Date;
   sourceRunId: string | null;
+  /** Restore: all kill run ids being restored together (oldest -> newest). */
+  sourceRunIds?: string[];
   pausedAt: Date | null;
   failedAtState: RunState | null;
   error: string | null;

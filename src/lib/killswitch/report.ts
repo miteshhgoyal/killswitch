@@ -27,6 +27,7 @@ export function publicRun(run: Run): Doc {
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     sourceRunId: run.sourceRunId,
+    sourceRunIds: run.sourceRunIds ?? (run.sourceRunId ? [run.sourceRunId] : []),
     pausedAt: run.pausedAt,
     failedAtState: run.failedAtState,
     error: run.error,
@@ -41,7 +42,7 @@ export function publicRun(run: Run): Doc {
 export async function buildReport(ctx: KsContext, runId: string): Promise<Doc | null> {
   const run = await getRun(ctx, runId);
   if (!run) return null;
-  const manifest = await getManifest(ctx, run.type === "KILL" ? run._id : run.sourceRunId ?? "");
+  const manifest = await getManifest(ctx, run.type === "KILL" ? run._id : (run.sourceRunIds?.slice(-1)[0] ?? run.sourceRunId ?? ""));
   const auditRows = await ctx.crm.collection(KS_COLL.audit).find({ runId }).sort({ at: 1 }).limit(500).toArray();
   return {
     generatedAt: ctx.now(),

@@ -4,6 +4,7 @@ import { KsError } from "@/src/lib/killswitch/context";
 import { computeDryRun } from "@/src/lib/killswitch/dryrun";
 import { publicRun } from "@/src/lib/killswitch/report";
 import { adminRoute } from "@/src/lib/killswitch/route";
+import { tick } from "@/src/lib/killswitch/runner";
 import { applyKill } from "@/src/lib/killswitch/runs";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +31,7 @@ export const POST = adminRoute(
     }
     if (body.apply === true) {
       const run = await applyKill(ctx, { mode, by: admin.email });
+      if (process.env.NODE_ENV !== "test") void tick(ctx).catch(() => {});
       return { run: publicRun(run) };
     }
     const dryRun = await computeDryRun(ctx, [...LINK_IDS], mode, DEFAULT_OPTIONS);

@@ -26,14 +26,12 @@ export default function AdminLoginPage() {
       const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
 
       if (res.ok && data.ok) {
-        router.push("/admin");
+        router.push("/admin/killswitch");
         router.refresh();
+      } else if (res.status === 429) {
+        setError(data.message ?? "Too many login attempts. Please try again later.");
       } else {
-        if (res.status === 429) {
-          setError(data.message ?? "Too many login attempts. Please try again later.");
-        } else {
-          setError(data.message ?? "Invalid administrator email or password.");
-        }
+        setError(data.message ?? "Invalid administrator email or password.");
       }
     } catch {
       setError("Network connection error. Please try again.");
@@ -43,21 +41,11 @@ export default function AdminLoginPage() {
   };
 
   return (
-    <div className="relative min-h-screen flex items-center justify-center bg-[#080B11] p-4 selection:bg-primary/30">
-      {/* Background Radial Glow */}
-      <div
-        className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 size-[500px] rounded-full bg-primary/15 blur-[140px]"
-        aria-hidden="true"
-      />
-
-      <div className="relative w-full max-w-sm rounded-2xl border border-white/[0.08] bg-[#0F1420] p-8 shadow-2xl text-white">
-        {/* Brand Logo */}
-        <div className="flex justify-center mb-6">
-        </div>
-
+    <div className="min-h-screen flex items-center justify-center bg-[#080B11] p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-white/[0.08] bg-[#0F1420] p-8 shadow-2xl text-white">
         <div className="text-center mb-6">
           <h1 className="font-heading text-lg font-bold tracking-tight text-white">
-            Lead Management Console
+            Integration Kill Switch
           </h1>
           <p className="mt-1 text-xs text-slate-400">
             Sign in with administrator credentials.
@@ -83,7 +71,7 @@ export default function AdminLoginPage() {
               type="email"
               required
               autoComplete="email"
-              placeholder="credentials"
+              placeholder="admin@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full h-11 px-3.5 rounded-lg border border-white/15 bg-black/60 text-sm text-white placeholder:text-slate-500 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition"
@@ -109,7 +97,7 @@ export default function AdminLoginPage() {
           <button
             type="submit"
             disabled={busy}
-            className="w-full h-11 rounded-lg bg-primary hover:bg-primary-bright text-primary-foreground font-semibold text-sm shadow-md shadow-primary/25 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            className="w-full h-11 rounded-lg bg-primary hover:bg-primary-bright text-primary-foreground font-semibold text-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
           >
             {busy ? (
               <>
@@ -118,7 +106,7 @@ export default function AdminLoginPage() {
               </>
             ) : (
               <>
-                <span>Sign In to Console</span>
+                <span>Sign In</span>
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </>
             )}
@@ -127,7 +115,7 @@ export default function AdminLoginPage() {
 
         <div className="mt-6 pt-4 border-t border-white/[0.08] flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
           <Lock className="size-3 text-slate-400" aria-hidden="true" />
-          <span>Stateless JWT Session · Encrypted Scrypt Auth</span>
+          <span>Stateless JWT Session</span>
         </div>
       </div>
     </div>

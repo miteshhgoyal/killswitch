@@ -28,11 +28,11 @@
 4. Watch the live step progress: `PAUSING` (checkpoints saved, links paused, waits 15 s for CRM gate caches and CRM locks) → `SNAPSHOTTING` → Mode 2 `MASKING` / Mode 3 `BACKING_UP` → `VERIFYING` (badge **Backup verified**) → `DELETING` → `TOMBSTONING` → `DONE`.
 5. Download the masked JSON report from the run panel or **Run history**.
 
-## 2. Restore last kill (max 2 clicks)
+## 2. Restore all flows & data (max 2 clicks)
 
-1. When a finished, unrestored kill run exists, the **Restore last kill** card appears automatically.
+1. When one or more finished, unrestored kill runs exist (even after escalating Mode 1 → Mode 2 → Mode 3 without restoring in between), the **Restore all flows & data** card appears.
 2. Click **Preview** (optional, read-only) to inspect backup found/verified status, per-collection restore counts, conflicts, tombstones to clear, records to un-hide, and backfill plan.
-3. Click **Apply** to start restoring immediately (`RESTORING_DATA` parents then children, insert-only by `_id`, checksum verified, tombstones cleared → `RELINK_CHECK` → `BACKFILLING` → `CATCHING_UP` → `GOING_LIVE` → `UNHIDING` → `DONE`).
+3. Click **Apply** to restore everything in one click (`RESTORING_DATA` parents then children across all backed-up runs, insert-only by `_id`, checksum verified, tombstones cleared → `RELINK_CHECK` → `BACKFILLING` from the earliest pre-kill checkpoint → `CATCHING_UP` → `GOING_LIVE` → `UNHIDING` all `ksHidden` flags → `DONE`).
    * **Ads poller**: pulls missed leads from the saved cursor in batches until lag is under 60 s.
    * **Extraction**: re-enables the button (`autoBackfillExtraction` is off; RMs extract on demand).
    * **Sheets**: waits for Apps Scripts to re-send rows that received `503`.

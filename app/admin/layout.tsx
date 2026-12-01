@@ -7,7 +7,7 @@ import { AdminShell } from "@/components/admin/AdminShell";
 
 export const metadata: Metadata = {
   robots: { index: false, follow: false },
-  title: { default: "Admin Console", template: "%s | Simple Admin Admin" },
+  title: { default: "Integration Kill Switch", template: "%s | Integration Kill Switch" },
 };
 
 async function AdminAuthGuard({ children }: { children: ReactNode }) {
