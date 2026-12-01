@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url"; // FIX 1: needed to import route files on Windows
 import { afterEach, before, describe, it } from "node:test";
 import { assertBackupSeparate, parseMongoTarget, sameCluster, validateKillSwitchEnv } from "../../src/lib/killswitch/env";
 import { confirmRun, confirmationPhrase, getRun, requestKill } from "../../src/lib/killswitch/runs";
@@ -129,7 +130,7 @@ describe("admin auth", () => {
 
   for (const file of files) {
     it(`${relative(ROOT, file)}: every method answers 401 without a valid session`, async () => {
-      const mod = await import(file);
+      const mod = await import(pathToFileURL(file).href); // FIX 2: file:// URL instead of a raw Windows path
       const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"].filter((m) => typeof mod[m] === "function");
       assert.ok(methods.length > 0);
       for (const m of methods) {

@@ -13,7 +13,6 @@
     "killswitch:worker": "tsx --env-file=.env scripts/killswitch-worker.ts"
   },
   "dependencies": {
-    "exceljs": "^4.4.0",
     "jose": "^6.2.13",
     "libphonenumber-js": "^1.13.17",
     "lucide-react": "latest",
@@ -21,7 +20,6 @@
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "recharts": "^3.11.0",
     "server-only": "^0.0.1",
     "zod": "^4.6.7"
   },
@@ -32,6 +30,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.3",
+    "mongodb-memory-server": "^11.4.0",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
     "typescript": "^5"

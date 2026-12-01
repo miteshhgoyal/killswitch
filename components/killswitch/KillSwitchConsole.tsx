@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, Download, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge, Button, Card, PageHeader } from "@/components/admin/AdminPrimitives";
 import { useToast } from "@/components/admin/Toast";
@@ -75,16 +76,17 @@ function stateVariant(s: string): "success" | "danger" | "warning" | "neutral" |
   return "neutral";
 }
 
+// Throws on any non-2xx. A 401 is handled by the component (router.push), not here.
 async function api(path: string, init?: RequestInit): Promise<any> {
   const res = await fetch(path, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) }, cache: "no-store" });
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) window.location.href = "/admin/login?from=/admin/killswitch";
   if (!res.ok) throw Object.assign(new Error(body.message || body.error || `HTTP ${res.status}`), { body, status: res.status });
   return body;
 }
 
 export function KillSwitchConsole() {
   const { showToast } = useToast();
+  const router = useRouter();
   const [status, setStatus] = useState<Status | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -95,15 +97,27 @@ export function KillSwitchConsole() {
   const [autoBackfillExtraction, setAutoBackfillExtraction] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const redirectIfUnauthorized = useCallback(
+    (e: any) => {
+      if (e?.status === 401) {
+        router.push("/admin/login?from=/admin/killswitch");
+        return true;
+      }
+      return false;
+    },
+    [router]
+  );
+
   const refresh = useCallback(async () => {
     try {
       const s = await api("/api/admin/killswitch/status");
       setStatus(s);
       setLoadError(null);
     } catch (e) {
+      if (redirectIfUnauthorized(e)) return;
       setLoadError((e as Error).message);
     }
-  }, []);
+  }, [redirectIfUnauthorized]);
 
   useEffect(() => {
     refresh();
@@ -122,6 +136,7 @@ export function KillSwitchConsole() {
       showToast(ok, "success");
       await refresh();
     } catch (e: any) {
+      if (redirectIfUnauthorized(e)) return;
       if (e?.body?.run?.id) setSelectedId(e.body.run.id);
       showToast(e.message, "error");
       await refresh();
@@ -230,7 +245,7 @@ export function KillSwitchConsole() {
             </label>
             <label className="block">
               <input type="radio" className="mr-2" checked={callsPolicy === "DELETE_WITH_LEADS"} onChange={() => setCallsPolicy("DELETE_WITH_LEADS")} />
-              <strong>Back up and delete with the leads</strong> (Mode 3; Mode 2 hides them). The calls disappear from members' call history (same phone) and past RM performance reports change. Use when the reason is privacy.
+              <strong>Back up and delete with the leads</strong> (Mode 3; Mode 2 hides them). The calls disappear from members&apos; call history (same phone) and past RM performance reports change. Use when the reason is privacy.
             </label>
           </fieldset>
           <fieldset className="space-y-2">
