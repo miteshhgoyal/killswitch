@@ -33,3 +33,32 @@ Not modified: `.env.example` (as required), `.env`, `proxy.ts`, `lib/admin-auth.
 * `scripts/killswitch-worker.ts` — standalone worker.
 * `tests/killswitch/` — 10 test files + `support/` (harness, fixtures, flows, in-memory MongoDB double).
 * `docs/killswitch/` — `README.md`, `RUNBOOK.md`, `DECISIONS.md`, `CHANGELOG.md`, `MASK_COVERAGE.md`, `handoff/crm-gates.md`, `handoff/leads-apps-scripts.md`, `handoff/fcl-and-lead-osa.md`.
+
+---
+
+# Changelog — Google Authenticator protection (7 Dec 2026)
+
+Two optional switches (Kill / Restore) that require a Google Authenticator (TOTP) code for protected actions. Both off by default. Kill / restore engine, runner, filters and CRM data logic are **not modified**; the check sits only at the API entry points.
+
+## New files
+
+| File | Purpose |
+|---|---|
+| `lib/totp.ts` | RFC 6238 TOTP (SHA1, 6 digits, 30 s), base32, `otpauth://` URI. Node `crypto` only, no new dependency |
+| `src/lib/killswitch/otp.ts` | Switches in `ks_security`, code verification (±1 step, single use, 5 fails / 5 min lockout), audit entries, server reset |
+| `app/api/admin/killswitch/security/route.ts` | `GET` switch state, `POST` change a switch (needs a code) |
+| `scripts/totp-setup.ts` | `pnpm killswitch:totp-setup`: prints a new secret and setup key |
+| `scripts/otp-reset.ts` | `pnpm killswitch:otp-reset`: turns both switches off from the server |
+| `tests/killswitch/12-otp.test.ts` | RFC vectors, switches, gates, replay, lockout, fail-closed |
+
+## Existing files modified
+
+| File | Change |
+|---|---|
+| `lib/env.ts` | Optional `ADMIN_TOTP_SECRET` (base32, ≥ 16 chars) |
+| `app/api/admin/killswitch/runs/route.ts` | Accepts `otp`; checks it before `applyKill` when the Kill switch is on |
+| `app/api/admin/killswitch/restore/route.ts` | Accepts `otp`; checks it before `applyRestore` when the Restore switch is on |
+| `app/api/admin/killswitch/runs/[id]/[action]/route.ts` | Accepts `otp` (only field allowed); resume / cancel by run type, rollback = Restore |
+| `components/killswitch/KillSwitchConsole.tsx` | Switches card, code dialog before protected actions |
+| `package.json` | Scripts `killswitch:totp-setup`, `killswitch:otp-reset`. No dependency changes |
+| `.env.example`, `README.md`, `docs/killswitch/RUNBOOK.md` | Documented |

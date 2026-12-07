@@ -21,6 +21,12 @@ const serverEnvSchema = z.object({
   ADMIN_PASSWORD: z.string().min(1, "ADMIN_PASSWORD is required"),
   SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
   NEXT_PUBLIC_SITE_URL: z.string().url().default("https://simpleadmin.com"),
+  /** Optional. Base32 Google Authenticator secret (`pnpm killswitch:totp-setup`). Unset = OTP switches cannot be turned on. */
+  ADMIN_TOTP_SECRET: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v.toUpperCase().replace(/[\s=-]/g, "") : undefined) || undefined)
+    .refine((v) => v === undefined || /^[A-Z2-7]{16,}$/.test(v), "ADMIN_TOTP_SECRET must be a base32 secret of at least 16 characters (run pnpm killswitch:totp-setup)"),
   KILLSWITCH_ALLOW_DESTRUCTIVE: z
     .enum(["true", "false", ""], { message: "KILLSWITCH_ALLOW_DESTRUCTIVE must be true or false" })
     .default("false")
@@ -42,6 +48,7 @@ export function readRawEnv(source: NodeJS.ProcessEnv = process.env) {
     ADMIN_PASSWORD: source.ADMIN_PASSWORD,
     SESSION_SECRET: source.SESSION_SECRET,
     NEXT_PUBLIC_SITE_URL: source.NEXT_PUBLIC_SITE_URL || "https://simpleadmin.com",
+    ADMIN_TOTP_SECRET: source.ADMIN_TOTP_SECRET,
     KILLSWITCH_ALLOW_DESTRUCTIVE: (source.KILLSWITCH_ALLOW_DESTRUCTIVE ?? "false").trim().toLowerCase(),
   };
 }

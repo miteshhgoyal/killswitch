@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Download, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, KeyRound, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { Badge, Button, Card, PageHeader } from "@/components/admin/AdminPrimitives";
 import { useToast } from "@/components/admin/Toast";
 
@@ -42,6 +42,11 @@ type RunView = {
   conflictCount: number;
   requestedBy: string;
 };
+/* Mirrors app/api/admin/killswitch/security (Google Authenticator switches). */
+type OtpState = { configured: boolean; requireForKill: boolean; requireForRestore: boolean; updatedAt: string | null; updatedBy: string | null };
+type OtpScope = "kill" | "restore";
+/** undefined = no code needed, null = admin cancelled, string = the code. */
+type OtpFor = (scope: OtpScope, title: string) => Promise<string | null | undefined>;
 type Status = { allowDestructive: boolean; backupSeparateError: string | null; links: LinkRow[]; runs: RunView[] };
 
 const MODES = [
@@ -116,6 +121,8 @@ export function KillSwitchConsole() {
   const [killPreview, setKillPreview] = useState<{ mode: string; dryRun: any } | null>(null);
   const [restorePreview, setRestorePreview] = useState<{ key: string; restoreDryRun: any } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [otpState, setOtpState] = useState<OtpState | null>(null);
+  const [otpAsk, setOtpAsk] = useState<{ title: string; detail: string; resolve: (v: string | null) => void } | null>(null);
   const lastTickRef = useRef(0);
 
   const redirectIfUnauthorized = useCallback(
@@ -144,6 +151,33 @@ export function KillSwitchConsole() {
       setLoadError((e as Error).message);
     }
   }, [redirectIfUnauthorized]);
+
+  const loadSecurity = useCallback(async () => {
+    try {
+      const r = await api("/api/admin/killswitch/security");
+      setOtpState(r.otp);
+    } catch (e) {
+      redirectIfUnauthorized(e);
+    }
+  }, [redirectIfUnauthorized]);
+
+  useEffect(() => {
+    loadSecurity();
+  }, [loadSecurity]);
+
+  const askOtp = useCallback(
+    (title: string, detail: string) => new Promise<string | null>((resolve) => setOtpAsk({ title, detail, resolve })),
+    []
+  );
+
+  const otpFor = useCallback<OtpFor>(
+    async (scope, title) => {
+      const need = scope === "kill" ? otpState?.requireForKill : otpState?.requireForRestore;
+      if (!need) return undefined;
+      return askOtp(title, scope === "kill" ? "Kill protection is on." : "Restore protection is on.");
+    },
+    [otpState, askOtp]
+  );
 
   const activeRun = useMemo(() => status?.runs.find((r) => !TERMINAL_STATES.has(r.state)) ?? null, [status]);
 
@@ -218,6 +252,8 @@ export function KillSwitchConsole() {
       return r;
     } catch (e: any) {
       if (redirectIfUnauthorized(e)) return null;
+      // Server-side switch state may differ from what this page loaded: re-sync it.
+      if (typeof e?.body?.error === "string" && e.body.error.startsWith("OTP_")) loadSecurity();
       showToast(e.message, "error");
       await refresh();
       return null;
@@ -232,7 +268,12 @@ export function KillSwitchConsole() {
   };
 
   const applyKillNow = async () => {
-    const r = await act(() => api("/api/admin/killswitch/runs", { method: "POST", body: JSON.stringify({ mode, apply: true }) }), "Kill started");
+    const otp = await otpFor("kill", `Apply ${MODE_LABEL[mode] ?? mode}`);
+    if (otp === null) return;
+    const r = await act(
+      () => api("/api/admin/killswitch/runs", { method: "POST", body: JSON.stringify({ mode, apply: true, ...(otp ? { otp } : {}) }) }),
+      "Kill started"
+    );
     if (r?.run) {
       setKillPreview(null);
       setRestorePreview(null);
@@ -245,10 +286,37 @@ export function KillSwitchConsole() {
   };
 
   const applyRestoreNow = async () => {
-    const r = await act(() => api("/api/admin/killswitch/restore", { method: "POST", body: JSON.stringify({ apply: true }) }), "Restore started");
+    const otp = await otpFor("restore", "Restore all flows & data");
+    if (otp === null) return;
+    const r = await act(
+      () => api("/api/admin/killswitch/restore", { method: "POST", body: JSON.stringify({ apply: true, ...(otp ? { otp } : {}) }) }),
+      "Restore started"
+    );
     if (r?.run) {
       setRestorePreview(null);
       setKillPreview(null);
+    }
+  };
+
+  const toggleOtp = async (key: "requireForKill" | "requireForRestore", value: boolean) => {
+    const label = key === "requireForKill" ? "Kill" : "Restore";
+    const otp = await askOtp(
+      `${value ? "Turn on" : "Turn off"} authenticator for ${label}`,
+      "Changing protection always needs a current code."
+    );
+    if (otp === null) return;
+    setBusy(true);
+    try {
+      const r = await api("/api/admin/killswitch/security", { method: "POST", body: JSON.stringify({ [key]: value, otp }) });
+      setOtpState(r.otp);
+      showToast(`${label} protection ${value ? "on" : "off"}`, "success");
+    } catch (e: any) {
+      if (!redirectIfUnauthorized(e)) {
+        showToast(e.message, "error");
+        loadSecurity();
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -318,6 +386,8 @@ export function KillSwitchConsole() {
         </table>
       </Card>
 
+      <OtpSecurityCard state={otpState} busy={busy} onToggle={toggleOtp} />
+
       <Card className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold">Kill (all 4 links)</h2>
@@ -376,6 +446,7 @@ export function KillSwitchConsole() {
           <Button variant={destructive ? "danger" : "primary"} onClick={applyKillNow} loading={busy} disabled={busy || hasActiveRun || Boolean(killBlockReason)}>
             Apply
           </Button>
+          {otpState?.requireForKill && <OtpHint />}
           {hasActiveRun && <span className="text-xs text-slate-500">A job is currently running above — controls unlock when it finishes.</span>}
         </div>
         {killBlockReason && (
@@ -410,6 +481,7 @@ export function KillSwitchConsole() {
             <Button variant="primary" onClick={applyRestoreNow} loading={busy} disabled={busy || Boolean(restoreBlockReason)}>
               Apply
             </Button>
+            {otpState?.requireForRestore && <OtpHint />}
           </div>
           {restoreBlockReason && <p className="text-xs text-red-600 dark:text-red-400">{restoreBlockReason}</p>}
           {shownRestoreDryRun && (
@@ -420,7 +492,22 @@ export function KillSwitchConsole() {
         </Card>
       )}
 
-      {inspectedRun && <RunPanel run={inspectedRun} busy={busy} act={act} />}
+      {inspectedRun && <RunPanel run={inspectedRun} busy={busy} act={act} otpFor={otpFor} />}
+
+      {otpAsk && (
+        <OtpDialog
+          title={otpAsk.title}
+          detail={otpAsk.detail}
+          onSubmit={(code) => {
+            otpAsk.resolve(code);
+            setOtpAsk(null);
+          }}
+          onCancel={() => {
+            otpAsk.resolve(null);
+            setOtpAsk(null);
+          }}
+        />
+      )}
 
       <Card className="p-0">
         <h2 className="p-4 text-sm font-bold">Run history</h2>
@@ -564,9 +651,25 @@ function RestoreDryRunSummary({ rd }: { rd: any }) {
   );
 }
 
-function RunPanel({ run, busy, act }: { run: RunView; busy: boolean; act: (fn: () => Promise<any>, ok: string) => Promise<any> }) {
+function RunPanel({
+  run,
+  busy,
+  act,
+  otpFor,
+}: {
+  run: RunView;
+  busy: boolean;
+  act: (fn: () => Promise<any>, ok: string) => Promise<any>;
+  otpFor: OtpFor;
+}) {
   const base = `/api/admin/killswitch/runs/${run.id}`;
-  const post = (action: string) => api(`${base}/${action}`, { method: "POST", body: "{}" });
+  const post = (action: string, otp?: string) => api(`${base}/${action}`, { method: "POST", body: JSON.stringify(otp ? { otp } : {}) });
+  const runAction = async (action: "resume" | "rollback", ok: string) => {
+    const scope: OtpScope = action === "rollback" || run.type === "RESTORE" ? "restore" : "kill";
+    const otp = await otpFor(scope, `${action === "resume" ? "Resume" : "Roll back"} run ${run.code}`);
+    if (otp === null) return;
+    await act(() => post(action, otp), ok);
+  };
 
   return (
     <Card className="space-y-4">
@@ -606,11 +709,11 @@ function RunPanel({ run, busy, act }: { run: RunView; busy: boolean; act: (fn: (
       <div className="flex flex-wrap items-center gap-2">
         {run.state === "FAILED" && (
           <>
-            <Button disabled={busy} onClick={() => act(() => post("resume"), "Resumed")}>
+            <Button disabled={busy} onClick={() => runAction("resume", "Resumed")}>
               Resume
             </Button>
             {run.type === "KILL" && (
-              <Button variant="danger" disabled={busy} onClick={() => act(() => post("rollback"), "Roll back started")}>
+              <Button variant="danger" disabled={busy} onClick={() => runAction("rollback", "Roll back started")}>
                 Roll back
               </Button>
             )}
@@ -621,5 +724,167 @@ function RunPanel({ run, busy, act }: { run: RunView; busy: boolean; act: (fn: (
         </a>
       </div>
     </Card>
+  );
+}
+
+function OtpHint() {
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+      <KeyRound className="size-3" /> Authenticator code required
+    </span>
+  );
+}
+
+function OtpSecurityCard({
+  state,
+  busy,
+  onToggle,
+}: {
+  state: OtpState | null;
+  busy: boolean;
+  onToggle: (key: "requireForKill" | "requireForRestore", value: boolean) => void;
+}) {
+  const anyOn = Boolean(state?.requireForKill || state?.requireForRestore);
+  return (
+    <Card className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <KeyRound className="size-4 text-primary" />
+          <h2 className="text-sm font-bold">Google Authenticator protection</h2>
+        </div>
+        {state && (state.configured ? <Badge variant="success">Authenticator set up</Badge> : <Badge variant="warning">Not set up</Badge>)}
+      </div>
+      {state && !state.configured && (
+        <p className="text-xs text-slate-500">
+          To use these switches: run <code className="font-mono">pnpm killswitch:totp-setup</code>, put <code className="font-mono">ADMIN_TOTP_SECRET</code> in the
+          server env, add the key to Google Authenticator and restart the app.
+          {anyOn && (
+            <span className="block pt-1 font-semibold text-red-600 dark:text-red-400">
+              A switch is ON but the secret is missing: protected actions are blocked until it is set again (or run pnpm killswitch:otp-reset on the server).
+            </span>
+          )}
+        </p>
+      )}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <OtpToggle
+          title="Kill: unlink / hide / delete"
+          help="A code is needed to Apply any kill mode, and to resume or cancel a kill run. Preview stays free."
+          checked={Boolean(state?.requireForKill)}
+          disabled={busy || !state?.configured}
+          onChange={(v) => onToggle("requireForKill", v)}
+        />
+        <OtpToggle
+          title="Restore: relink / restore data"
+          help="A code is needed to Apply a restore, roll back a failed kill, and resume or cancel a restore run. Preview stays free."
+          checked={Boolean(state?.requireForRestore)}
+          disabled={busy || !state?.configured}
+          onChange={(v) => onToggle("requireForRestore", v)}
+        />
+      </div>
+      {state?.updatedBy && (
+        <p className="text-[11px] text-slate-500">
+          Last changed by {state.updatedBy} · {when(state.updatedAt)}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+function OtpToggle({
+  title,
+  help,
+  checked,
+  disabled,
+  onChange,
+}: {
+  title: string;
+  help: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 p-3 text-xs dark:border-white/10">
+      <div>
+        <strong className="block">{title}</strong>
+        <span className="mt-1 block text-slate-500">{help}</span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={title}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50 ${
+          checked ? "bg-primary" : "bg-slate-300 dark:bg-white/15"
+        }`}
+      >
+        <span className={`inline-block size-5 rounded-full bg-white shadow transition ${checked ? "translate-x-5" : "translate-x-0.5"}`} />
+      </button>
+    </div>
+  );
+}
+
+function OtpDialog({
+  title,
+  detail,
+  onSubmit,
+  onCancel,
+}: {
+  title: string;
+  detail: string;
+  onSubmit: (code: string) => void;
+  onCancel: () => void;
+}) {
+  const [code, setCode] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+  const valid = /^\d{6}$/.test(code);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+    >
+      <form
+        className="w-full max-w-sm space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-white/10 dark:bg-[#0F1420]"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (valid) onSubmit(code);
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <KeyRound className="size-4 text-primary" />
+          <h2 className="text-sm font-bold">{title}</h2>
+        </div>
+        <p className="text-xs text-slate-500">{detail} Enter the 6-digit code from Google Authenticator.</p>
+        <input
+          ref={inputRef}
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
+          placeholder="123456"
+          aria-label="Authenticator code"
+          className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-center font-mono text-lg tracking-[0.4em] dark:border-white/10 dark:bg-black/20"
+        />
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={!valid}>
+            Confirm
+          </Button>
+        </div>
+      </form>
+    </div>
   );
 }

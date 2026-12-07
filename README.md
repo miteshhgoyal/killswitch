@@ -23,6 +23,7 @@ These are the only variables the app reads (validated at startup, fail fast, val
 | `SESSION_SECRET` | Yes | 32+ characters, signs the session cookie |
 | `NEXT_PUBLIC_SITE_URL` | Yes | Canonical URL (same-origin checks) |
 | `KILLSWITCH_ALLOW_DESTRUCTIVE` | Yes | `true` allows Mode 3 kills and restores. Keep `false` until tested. |
+| `ADMIN_TOTP_SECRET` | No | Google Authenticator secret (base32). Enables the two authenticator switches (Kill / Restore) in the UI. Generate with `pnpm killswitch:totp-setup`. |
 
 ## Commands
 
@@ -32,6 +33,8 @@ pnpm dev                    # app + in-app job runner
 pnpm test:killswitch        # the Kill Switch test suite (10 areas)
 pnpm typecheck && pnpm lint
 pnpm killswitch:worker      # standalone worker for hosts without a long-running process (--once for cron)
+pnpm killswitch:totp-setup  # new Google Authenticator secret + setup key
+pnpm killswitch:otp-reset   # emergency: turn both authenticator switches off (phone lost)
 ```
 
 Tests run on `mongodb-memory-server` when it is installed (`pnpm add -D mongodb-memory-server`), otherwise on the in-memory MongoDB double in `tests/killswitch/support/fake-mongo.ts`. They never touch a real database (all test DB names end with `_killswitch_test`).

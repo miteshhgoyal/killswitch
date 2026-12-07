@@ -67,8 +67,34 @@
 * Jobs retry with backoff (5 s, 30 s, 2 min, 10 min) and are dead-lettered after 5 attempts (`FAILED`).
 * Restore conflicts: live records that changed during the kill are kept and listed in the masked report.
 
+## 5b. Google Authenticator protection (optional, 2 switches)
+
+Card **Google Authenticator protection** on `/admin/killswitch`. Both switches are **off** by default (behaviour unchanged).
+
+| Switch | When ON, a 6-digit code is needed for |
+|---|---|
+| **Kill** | Apply of any kill mode (unlink, hide, backup + delete); Resume / Cancel of a KILL run |
+| **Restore** | Apply of Restore; Roll back of a failed kill; Resume / Cancel of a RESTORE run |
+
+Previews, status, reports and the background runner never need a code.
+
+Setup (once):
+1. `pnpm killswitch:totp-setup` on any machine → prints `ADMIN_TOTP_SECRET=…` and a setup key.
+2. Put `ADMIN_TOTP_SECRET` in the server env (`.env` and the hosting provider's env settings) and restart the app.
+3. Google Authenticator → **+** → **Enter a setup key** → paste the key, type *Time based*.
+4. Open the card (badge **Authenticator set up**) and flip the switches you want. Each flip asks for a current code.
+
+Rules enforced on the server (not only in the UI):
+* Turning a switch on **or off** needs a valid code, so a stolen session cookie cannot remove the protection.
+* A code works once (replay-protected), ±30 s clock drift is accepted.
+* 5 wrong codes → 5 minutes lockout for that admin. Failures and switch changes are written to `ks_audit` (`otp.failed`, `otp.settings_changed`).
+* Switch ON but `ADMIN_TOTP_SECRET` missing → protected actions are refused (fail closed, HTTP 503).
+
+Phone lost / secret rotated: on the server run `pnpm killswitch:otp-reset` (turns both switches off, audited as `otp.reset_from_server`), then repeat setup with a new secret.
+
 ## 6. Where things are
 
 * Backups: database `killswitch_backups` on `BACKUP_MONGODB_URI`: `bk_<runId>__<collection>`, `bk_<runId>__checkpoints`, manifest in `bk_manifests`. **Never deleted automatically**.
 * Registry and history: `ks_links`, `ks_runs`, `ks_run_items`, `ks_tombstones`, `ks_audit`, `ks_jobs` in the CRM DB.
+* Authenticator switches: `ks_security` (doc `_id: "otp"`) in the CRM DB. The secret is never stored there.
 * Reports: JSON, PII masked (counts, ids, reasons; no names, phones or emails).

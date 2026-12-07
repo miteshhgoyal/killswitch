@@ -1,6 +1,7 @@
 import { readJson } from "@/lib/http";
 import { KsError } from "@/src/lib/killswitch/context";
 import { buildReport, publicRun } from "@/src/lib/killswitch/report";
+import { assertOtpFor, otpScopeForRun } from "@/src/lib/killswitch/otp";
 import { adminRoute } from "@/src/lib/killswitch/route";
 import { applyRestore, cancelRun, mustGetRun, resumeRun } from "@/src/lib/killswitch/runs";
 
@@ -12,21 +13,33 @@ type P = { id: string; action: string };
 export const POST = adminRoute<P>(
   async ({ req, ctx, admin, params }) => {
     const body = await readJson<Record<string, unknown>>(req);
-    if (body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length > 0) {
-      throw new KsError("BAD_OPTIONS", `unsupported field(s): ${Object.keys(body).join(", ")}`, 400);
+    const extra = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).filter((k) => k !== "otp") : [];
+    if (extra.length > 0) {
+      throw new KsError("BAD_OPTIONS", `unsupported field(s): ${extra.join(", ")}`, 400);
     }
+    const otp = body && typeof body === "object" && !Array.isArray(body) ? body.otp : undefined;
+    if (otp !== undefined && typeof otp !== "string") {
+      throw new KsError("BAD_OPTIONS", "otp must be a string", 400);
+    }
+    // Google Authenticator step-up (no-op unless the matching switch is on):
+    // resume/cancel follow the run's type, rollback is a restore.
     switch (params.action) {
-      case "resume":
+      case "resume": {
+        await assertOtpFor(ctx, otpScopeForRun(await mustGetRun(ctx, params.id)), otp, admin.email);
         return { run: publicRun(await resumeRun(ctx, params.id, admin.email)) };
+      }
       case "rollback": {
         const source = await mustGetRun(ctx, params.id);
         if (source.state !== "FAILED") {
           throw new KsError("BAD_STATE", "rollback is only available on a failed run", 409);
         }
+        await assertOtpFor(ctx, "restore", otp, admin.email);
         return { run: publicRun(await applyRestore(ctx, { sourceRunId: params.id, by: admin.email })) };
       }
-      case "cancel":
+      case "cancel": {
+        await assertOtpFor(ctx, otpScopeForRun(await mustGetRun(ctx, params.id)), otp, admin.email);
         return { run: publicRun(await cancelRun(ctx, params.id, admin.email)) };
+      }
       default:
         throw new KsError("BAD_ACTION", "unknown action", 404);
     }

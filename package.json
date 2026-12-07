@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "verify": "pnpm typecheck && pnpm lint && pnpm test:killswitch",
     "test:killswitch": "node --conditions=react-server --import tsx --test \"tests/killswitch/*.test.ts\"",
-    "killswitch:worker": "tsx --env-file=.env scripts/killswitch-worker.ts"
+    "killswitch:worker": "tsx --env-file=.env scripts/killswitch-worker.ts",
+    "killswitch:totp-setup": "tsx scripts/totp-setup.ts",
+    "killswitch:otp-reset": "tsx --env-file=.env scripts/otp-reset.ts"
   },
   "dependencies": {
     "jose": "^6.2.13",
