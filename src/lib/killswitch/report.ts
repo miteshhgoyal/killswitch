@@ -107,6 +107,8 @@ async function linkLastSync(ctx: KsContext): Promise<Record<string, { at: Date |
     out["crm.meta_export_sheets"] = { at: ls[0]?.lastSyncAt ?? null };
     const ad = await ctx.crm.collection("meta_leads").find({ sourceKey: { $regex: "^ad:" } }, { projection: { createdAt: 1 } }).sort({ createdAt: -1 }).limit(1).toArray();
     out["crm.meta_ad_sheets"] = { at: ad[0]?.createdAt ?? null };
+    const ws = await ctx.crm.collection("lead_feed_syncs").findOne({ feed: "website" }, { projection: { lastSyncedAt: 1 } });
+    out["crm.website_leads_pull"] = { at: ws?.lastSyncedAt ?? null };
   } catch {
     /* status must still render */
   }

@@ -12,6 +12,7 @@ Line numbers below are from `investigation/01-data-flow-map.md` and `04-unlink-p
 | `crm.ads_leads_pull` | F2 onestock_ads_leads → `social_leads` | G4 (covers G5 timer, G6 cron + admin button) |
 | `crm.meta_export_sheets` | F3a `POST /api/meta-leads/ingest` → `meta_leads` | G7, G9 |
 | `crm.meta_ad_sheets` | F3b `POST /api/leads/ingest` → `meta_leads` | G8 |
+| `crm.website_leads_pull` | F5 website MySQL `online_offline_leads` → `website_leads` | G11 (covers timer, cron + Sync now) |
 
 `ks_links` row shape (read only `desiredState`): `{ _id, linkId, desiredState: 'active'|'paused', actualState, mode, checkpoint, lock, lastError, version, updatedAt }`.
 
@@ -95,6 +96,11 @@ if (!gate.allowed) {
 This one check covers the 60 s timer (`scheduler.ts`), the cron route and the admin "Sync" button. In the per-document loop, skip (count as `skippedTombstoned`) a source doc whose `String(_id)` is tombstoned under `("crm.ads_leads_pull", "social_leads")`. The cursor may move past tombstoned docs (that is the point). If `isTombstoned` throws, fail the run without writing a success row, so the cursor stays at the last success.
 
 The Kill Switch's own Restore backfill writes `social_lead_syncs` rows with `status:'success'`, `triggeredBy:'killswitch_backfill'` and the advanced `cursor`; the poller then continues from there. No CRM change is needed for that.
+
+### G11 — Website leads pull (`crm.website_leads_pull`)
+`src/services/socialLeads/website/sync.service.ts`, first step of `syncWebsiteLeads(triggeredBy)`, before the sync lock and before touching `lead_feed_syncs` or MySQL. Paused / missing / unreadable registry = `{ ok: false, skipReason: 'skipped_paused' }`, nothing written, MySQL not read. This one check covers the built-in timer, `/api/cron/website-leads` and the admin "Sync now" (which answers 503 "paused by the Kill Switch").
+Every source row whose `lead_id` is tombstoned under `("crm.website_leads_pull", "website_leads")` is skipped (counted in `skipped`). Tombstones are read in one batch per sync; if that read throws, the run fails without a success time (nothing is upserted).
+Restore: no Kill Switch backfill (the Kill Switch has no MySQL access). After go-live the CRM's next sync re-reads the full table (upsert by `lead_id`), so everything not tombstoned comes back.
 
 ### G7 — Meta export sheets ingest (`crm.meta_export_sheets`)
 `src/app/api/meta-leads/ingest/route.ts`, right after the `x-sync-secret` check (`:35`), before `ingestBatch()`:

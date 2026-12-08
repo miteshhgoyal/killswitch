@@ -33,7 +33,9 @@ pnpm dev                    # app + in-app job runner
 pnpm test:killswitch        # the Kill Switch test suite (10 areas)
 pnpm typecheck && pnpm lint
 pnpm killswitch:worker      # standalone worker for hosts without a long-running process (--once for cron)
-pnpm killswitch:totp-setup  # new Google Authenticator secret + setup key
+pnpm killswitch:totp-setup  # new Google Authenticator secret + QR code in the terminal
+pnpm killswitch:totp-qr     # QR code for the secret already in .env
+pnpm killswitch:totp-check  # code the server expects right now
 pnpm killswitch:otp-reset   # emergency: turn both authenticator switches off (phone lost)
 ```
 

@@ -30,6 +30,10 @@ export async function readCheckpoint(ctx: KsContext, linkId: LinkId): Promise<Do
       settingsUpdatedAt: s?.updatedAt ?? null,
     };
   }
+  if (linkId === "crm.website_leads_pull") {
+    const s = await crm.collection("lead_feed_syncs").findOne({ feed: "website" });
+    return { lastSyncedAt: s?.lastSyncedAt ?? null, status: s?.status ?? null, fetched: s?.fetched ?? null };
+  }
   if (linkId === "crm.ads_leads_pull") {
     const last = await crm.collection("social_lead_syncs").find({ status: "success" }).sort({ createdAt: -1 }).limit(1).toArray();
     return { cursor: last[0]?.cursor ?? null, syncId: last[0]?._id ?? null, syncAt: last[0]?.createdAt ?? null };
@@ -73,6 +77,14 @@ async function crmBusy(ctx: KsContext, links: LinkId[]): Promise<string | null> 
       createdAt: { $gt: new Date(now - KS.CRM_SOCIAL_SYNC_RUNNING_MAX_AGE_MS) },
     });
     if (running > 0) return "social poll in progress";
+  }
+  if (links.includes("crm.website_leads_pull")) {
+    const running = await ctx.crm.collection("lead_feed_syncs").countDocuments({
+      feed: "website",
+      status: "running",
+      startedAt: { $gt: new Date(now - KS.CRM_WEBSITE_SYNC_RUNNING_MAX_AGE_MS) },
+    });
+    if (running > 0) return "website leads sync in progress";
   }
   return null;
 }

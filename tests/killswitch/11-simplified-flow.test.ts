@@ -322,10 +322,10 @@ describe("simplified killswitch API routes", () => {
     const prev = await reqJson(runsRoute, { mode: "UNLINK_MASK", apply: false });
     assert.equal(prev.status, 200);
     assert.equal(prev.data.ok, true);
-    assert.equal(prev.data.dryRun.links.length, 4);
+    assert.equal(prev.data.dryRun.links.length, LINK_IDS.length);
     assert.equal(await ctx.crm.collection("ks_runs").countDocuments({}), 0);
 
-    // 2. Kill apply: starts immediately across all 4 links.
+    // 2. Kill apply: starts immediately across all links.
     const appKill = await reqJson(runsRoute, { mode: "UNLINK_ONLY", apply: true });
     assert.equal(appKill.status, 200);
     assert.equal(appKill.data.run.state, "CONFIRMED");

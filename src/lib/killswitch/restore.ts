@@ -132,6 +132,9 @@ export async function computeRestoreDryRun(ctx: KsContext, sourceOrSources: Run 
         kind: options.autoBackfillExtraction ? "button re-enabled + bulk extract of leads created while paused" : "button re-enabled (RMs extract on demand)",
         pending,
       };
+    } else if (l === "crm.website_leads_pull") {
+      const cp = await readCheckpoint(ctx, l);
+      out.backfill[l] = { kind: "CRM re-reads the full website table on its next sync (tombstoned lead_ids skipped)", lastSyncedAt: cp.lastSyncedAt ?? null };
     } else {
       const cp = await readCheckpoint(ctx, l);
       out.backfill[l] = { kind: "waiting for sheet re-send (Apps Script keeps its cursor on 503)", lastIngestAt: cp.lastIngestAt ?? null };
@@ -315,6 +318,10 @@ const backfilling: StepExecutor = async (env) => {
         await env.saveProgress({ extractionBackfilled: true });
       }
     } else counts["crm.leads_capture_extraction"] = { note: "button re-enabled at go-live; RMs extract on demand" };
+  }
+  if (run.links.includes("crm.website_leads_pull")) {
+    // MySQL source: the CRM pulls it (full table, skips tombstones) on its next timer / cron run or Sync now.
+    counts["crm.website_leads_pull"] = { note: "CRM re-pulls the website table on its next sync after go-live" };
   }
   for (const l of run.links.filter((x) => SHEET_LINKS.includes(x))) {
     const cp = await readCheckpoint(ctx, l);

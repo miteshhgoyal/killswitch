@@ -6,6 +6,7 @@
 |---|---|---|
 | `crm.leads_capture_extraction` | RM "Extract" button pulls `leads_capture.leads` → `extracted_leads` (this is also all FCL-originated CRM data) | `extracted_leads` with `fromOldCrm != true`, `isSeed != true`, `sourceLeadId` set; calls / Telegram messages / routing audits on them |
 | `crm.ads_leads_pull` | Poller pulls `onestock_ads_leads.leads` → `social_leads` | `social_leads` with `externalId`; their calls and bulk-assign audits |
+| `crm.website_leads_pull` | CRM pulls the website MySQL `online_offline_leads` → `website_leads` (timer / cron / Sync now) | `website_leads` with `externalId` (= `lead_id`); their calls and bulk-assign audits. Restore: the CRM re-pulls the table on its next sync |
 | `crm.meta_export_sheets` | Apps Script → `POST /api/meta-leads/ingest` → `meta_leads` | `meta_leads` whose `sourceKey` has no `ad:` prefix; calls, call attempts, audit, notifications |
 | `crm.meta_ad_sheets` | Apps Script → `POST /api/leads/ingest` → `meta_leads` | `meta_leads` whose `sourceKey` starts with `ad:` (0 rows on 1 Dec 2026) |
 

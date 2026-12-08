@@ -34,6 +34,8 @@ export const KS = {
   BACKFILL_MAX_LOOPS: 500,
   /** CRM in-flight locks we wait for before snapshotting. */
   CRM_SOCIAL_SYNC_RUNNING_MAX_AGE_MS: 10 * 60_000,
+  /** Website leads sync lock (lead_feed_syncs status running) counts as live this long. */
+  CRM_WEBSITE_SYNC_RUNNING_MAX_AGE_MS: 10 * 60_000,
   /** Maximum time the PAUSING step waits for CRM locks before failing. */
   PAUSE_MAX_WAIT_MS: 15 * 60_000,
   /** Report / audit list caps. */
@@ -67,6 +69,7 @@ export const LINK_IDS = [
   "crm.ads_leads_pull",
   "crm.meta_export_sheets",
   "crm.meta_ad_sheets",
+  "crm.website_leads_pull",
 ] as const;
 export type LinkId = (typeof LINK_IDS)[number];
 
@@ -75,6 +78,7 @@ export const LINK_LABELS: Record<LinkId, string> = {
   "crm.ads_leads_pull": "onestock_ads_leads → social_leads (ads poller)",
   "crm.meta_export_sheets": "Meta export sheets → meta_leads (/api/meta-leads/ingest)",
   "crm.meta_ad_sheets": "Ad sheets → meta_leads (/api/leads/ingest)",
+  "crm.website_leads_pull": "Website MySQL online_offline_leads → website_leads (CRM timer / cron / Sync now)",
 };
 
 export const MODES = ["UNLINK_ONLY", "UNLINK_MASK", "UNLINK_BACKUP_DELETE"] as const;

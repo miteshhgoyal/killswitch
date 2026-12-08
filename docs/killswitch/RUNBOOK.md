@@ -11,7 +11,7 @@
 ## 1. Kill (max 2 clicks)
 
 1. Open **Admin → Kill Switch** (`/admin/killswitch`).
-   * The top table is **read-only** and shows all 4 inbound links (`crm.leads_capture_extraction`, `crm.ads_leads_pull`, `crm.meta_export_sheets`, `crm.meta_ad_sheets`). Every action applies to **all 4 links**.
+   * The top table is **read-only** and shows all 5 inbound links (`crm.leads_capture_extraction`, `crm.ads_leads_pull`, `crm.meta_export_sheets`, `crm.meta_ad_sheets`, `crm.website_leads_pull`). Every action applies to **all 5 links**.
 2. **Click 1 — Choose a mode:**
    * **1. Unlink only**: stop all 4 flows, keep all data, save checkpoints.
    * **2. Unlink + hide**: Mode 1, plus `ksHidden` on leads and their children (except member-shared calls/messages/identities, old-CRM, seeds, and skipped rows).
@@ -79,9 +79,10 @@ Card **Google Authenticator protection** on `/admin/killswitch`. Both switches a
 Previews, status, reports and the background runner never need a code.
 
 Setup (once):
-1. `pnpm killswitch:totp-setup` on any machine → prints `ADMIN_TOTP_SECRET=…` and a setup key.
+1. `pnpm killswitch:totp-setup` on any machine → prints `ADMIN_TOTP_SECRET=…`, a QR code (in the terminal) and a setup key. Run it **once**: every run makes a new secret.
 2. Put `ADMIN_TOTP_SECRET` in the server env (`.env` and the hosting provider's env settings) and restart the app.
-3. Google Authenticator → **+** → **Enter a setup key** → paste the key, type *Time based*.
+3. Google Authenticator → **+** → **Scan a QR code** (or **Enter a setup key** → paste the key, *Time based*).
+   Re-show the QR for the secret already in `.env`: `pnpm killswitch:totp-qr`. Compare the expected code with the phone: `pnpm killswitch:totp-check`.
 4. Open the card (badge **Authenticator set up**) and flip the switches you want. Each flip asks for a current code.
 
 Rules enforced on the server (not only in the UI):

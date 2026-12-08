@@ -12,6 +12,8 @@
     "test:killswitch": "node --conditions=react-server --import tsx --test \"tests/killswitch/*.test.ts\"",
     "killswitch:worker": "tsx --env-file=.env scripts/killswitch-worker.ts",
     "killswitch:totp-setup": "tsx scripts/totp-setup.ts",
+    "killswitch:totp-check": "tsx --env-file=.env scripts/totp-check.ts",
+    "killswitch:totp-qr": "tsx --env-file=.env scripts/totp-qr.ts",
     "killswitch:otp-reset": "tsx --env-file=.env scripts/otp-reset.ts"
   },
   "dependencies": {
